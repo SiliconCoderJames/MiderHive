@@ -1,5 +1,7 @@
 #include "core/platform.h"
 
+#include "core/prompts.h"
+
 #include <algorithm>
 #include <cstdio>
 #include <filesystem>
@@ -1673,6 +1675,16 @@ bool Platform::digestSchedule(DigestSchedule& out, std::string& err) const {
     return true;
 }
 
+bool Platform::setDigestLanguage(const std::string& languageId, std::string& err) {
+    err.clear();
+    if (!prompts::isSupportedDigestLanguage(languageId)) {
+        err = "unsupported digest language: " + languageId;
+        return false;
+    }
+    std::lock_guard lock(mutex_);
+    return setSettingLocked("digest_language", languageId, err);
+}
+
 bool Platform::digestSuspended() const {
     std::lock_guard lock(mutex_);
     return digestSuspended_;
@@ -1878,6 +1890,7 @@ bool Platform::digestRunOnceImpl(const std::string& actor, std::string& statsJso
 
     ah::llm::LlmConfig cfg;
     std::string watermark;
+    std::string language = "auto";
     // 本轮开始的时刻，在取料查询之前取：查询之后才产生的活动 created_at 都不早于
     // 它，留作水位下限，下一轮一定还看得到
     const std::string runStartedAt = nowIso();
@@ -1945,6 +1958,11 @@ bool Platform::digestRunOnceImpl(const std::string& actor, std::string& statsJso
             return false;
         }
         watermark = lastRunAt.empty() ? isoDaysAgo(30) : lastRunAt;  // 审计轮转上限 30 天
+        // 语言只是呈现偏好，读不到时按 auto，不像水位那样阻塞本轮
+        std::string langErr;
+        db_.query("SELECT value FROM settings WHERE key='digest_language'", nullptr, // IGNORE: 读失败按 auto 兜底
+                  [&](Stmt& st) { language = st.text(0); }, langErr);
+        if (language.empty()) language = "auto";
         // 任一路读失败即中止且不动水位：把读失败当成"没有这类活动"的话，水位
         // 照推，那批活动就永久不会再被摘要
         if (!auditList("", "", watermark, static_cast<int>(kAuditCap), audits, qerr,
@@ -2009,27 +2027,32 @@ bool Platform::digestRunOnceImpl(const std::string& actor, std::string& statsJso
         return utcIso.size() >= 16 ? utcIso.substr(0, 16) + "Z" : utcIso;
     };
     std::string auditLines, msgLines, errLines, agentLines;
-    for (const auto& r : audits)
-        auditLines += minute(r.created_at) + " " + cut(r.actor, 40) + " " + cut(r.action, 40) +
-                      (r.target.empty() ? "" : " → " + cut(r.target, 60)) + "\n";
-    for (const auto& m : msgs)
-        msgLines += cut(m.sender, 40) + " → " +
-                    (m.recipient.empty() ? "全员" : cut(m.recipient, 40)) + ": " +
-                    cut(m.subject, 80) + "\n";
-    for (const auto& e : errs)
-        errLines += "[" + e.severity + "] " + cut(e.title, 100) + " (" + e.status + ")\n";
+    // 取料是最新在前；prompt 统一反转成旧→新，让模型按时间叙述，而水位逻辑不变。
+    for (auto it = audits.rbegin(); it != audits.rend(); ++it)
+        auditLines += minute(it->created_at) + " " + cut(it->actor, 40) + " " +
+                      cut(it->action, 40) +
+                      (it->target.empty() ? "" : " → " + cut(it->target, 60)) + "\n";
+    for (auto it = msgs.rbegin(); it != msgs.rend(); ++it)
+        msgLines += cut(it->sender, 40) + " → " +
+                    (it->recipient.empty() ? "(broadcast)" : cut(it->recipient, 40)) + ": " +
+                    cut(it->subject, 80) + "\n";
+    for (auto it = errs.rbegin(); it != errs.rend(); ++it)
+        errLines += minute(it->created_at) + " [" + it->severity + "] " +
+                    cut(it->title, 100) + " (" + it->status + ")\n";
     for (const auto& a : agents)
         agentLines += cut(a.name, 40) + " (" + a.status +
                       (a.disabled ? ", disabled" : "") + "): " + cut(a.current_task, 80) + "\n";
-    std::string prompt =
-        "你是蜂巢协作平台的值班分析师。请把下面的蜂巢活动记录整理成一份不超过 500 字的"
-        "中文结构化摘要，分三节：『Agent 动态』（谁在做什么）、『错误与风险』（未解决"
-        "错误与建议）、『值得沉淀的知识』（可复用经验与下一步建议）。只输出摘要正文，"
-        "不要输出前后缀。\n\n== Agent 活动记录 ==\n" +
-        (auditLines.empty() ? "（无）" : auditLines) + "\n== 消息 ==\n" +
-        (msgLines.empty() ? "（无）" : msgLines) + "\n== 错误 ==\n" +
-        (errLines.empty() ? "（无）" : errLines) + "\n== Agent 状态 ==\n" +
-        (agentLines.empty() ? "（无）" : agentLines);
+    prompts::DigestPromptInput promptInput;
+    promptInput.windowStart = watermark;
+    promptInput.windowEnd = runStartedAt;
+    promptInput.auditLines = auditLines;
+    promptInput.messageLines = msgLines;
+    promptInput.errorLines = errLines;
+    promptInput.agentLines = agentLines;
+    promptInput.languageId = prompts::isSupportedDigestLanguage(language) ? language : "auto";
+    promptInput.truncated = truncated;
+    const prompts::PromptPair prompt = prompts::digestPrompt(promptInput);
+
 
     // ---- 预算余量闸（Token 口径）：跑完也不能越线 ----
     // 上面那道闸只看"当前是否已超"，本轮自己就能把用量推过线。请求数口径不需要
@@ -2037,7 +2060,8 @@ bool Platform::digestRunOnceImpl(const std::string& actor, std::string& statsJso
     // UTF-8 字节数的一半计（对中文和标点密集的审计行都是高估），输出按上限计。
     // 估高的代价是这一轮不跑，估低的代价是越过用户划的线。
     if (sum.budget_mode != kBudgetModeRequests && sum.budget > 0) {
-        const double worstCase = static_cast<double>(prompt.size()) / 2.0 + kDigestMaxTokens;
+        const double worstCase = static_cast<double>(prompt.system.size() + prompt.user.size()) / 2.0 +
+                             kDigestMaxTokens;
         if (static_cast<double>(sum.budgeted_tokens) + worstCase >
             static_cast<double>(sum.budget)) {
             return skipForBudget({{"skipped_reason", "budget headroom"},
@@ -2091,7 +2115,8 @@ bool Platform::digestRunOnceImpl(const std::string& actor, std::string& statsJso
     if (!client) return failRun("the model could not be called", err);
     if (cancelOut) *cancelOut = [c = client.get()] { c->cancel(); };
     err.clear();  // stale-err 纪律
-    ah::llm::LlmReply reply = client->complete({ah::llm::LlmMessage{"user", prompt}}, nullptr,
+    ah::llm::LlmReply reply = client->complete(
+        {ah::llm::LlmMessage{"system", prompt.system}, ah::llm::LlmMessage{"user", prompt.user}}, nullptr,
                                                err);
     if (!err.empty()) return failRun("the model call failed", err);
     if (reply.text.empty())
@@ -2107,8 +2132,10 @@ bool Platform::digestRunOnceImpl(const std::string& actor, std::string& statsJso
     // 摘要以固定 tag 归档：「查看 digest」的深链靠它过滤；默认视图按它降权
     // （KnowledgeService），保留期清理按它圈定范围（digestPruneLocked）
     const bool written =
-        knowledgeCreate("user", "蜂巢摘要 " + nowIso().substr(0, 16), reply.text, {kDigestTag},
-                        "蜂巢摘要", {}, "", entry, kerr);
+        knowledgeCreate("user",
+                        prompts::digestTitle(language) + " " + nowIso().substr(0, 16) + "Z",
+                        reply.text, {kDigestTag}, prompts::digestTitle(language), {}, "",
+                        entry, kerr);
     // 水位只在摘要真正落库后推进：写不进去还推进，这批活动就永远没有摘要
     bool watermarkAdvanced = false;
     std::string werr;

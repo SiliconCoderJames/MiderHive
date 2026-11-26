@@ -226,6 +226,7 @@ public:
     // 服务商那边照样计费，本地却拿不到 usage 无从记账，预算闸门对它是盲的。
     // 暂停后调度器不再触发，手动触发得到明确报错。解除：进程重启，或任何一次
     // 成功的 digestSetSchedule / llmConfigSet（配置变了，重新给一轮尝试机会）。
+    bool setDigestLanguage(const std::string& languageId, std::string& err);
     bool digestSuspended() const;
     std::string digestSuspendReason() const;  // 未暂停时为空
     // 跑一轮摘要沉淀：预算闸门（mode 口径超预算 → skip 不调 LLM）→ 取料

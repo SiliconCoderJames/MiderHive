@@ -42,6 +42,7 @@ private:
     void buildStatusBar();
     void updateStatusBar();
     void applyLanguage();
+    void syncDigestLanguage();
     void rebuildPanels();
     void applyTheme();   // 主题/字号切换：重生成 QSS + 重涂铬层 + 重建面板
     void applyChrome();  // 侧边栏铬层样式（随主题重涂）

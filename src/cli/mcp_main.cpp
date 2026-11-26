@@ -37,6 +37,7 @@
 #include <io.h>
 #endif
 
+#include "core/prompts.h"
 #include "core/types.h"
 #include "core/util.h"
 
@@ -355,7 +356,8 @@ std::vector<ToolDef> buildTools() {
 
     t.push_back({"agents_list",
                  "List all agents in the hive with role, online status and current task. "
-                 "Call first to see who is available.",
+                 "Use when choosing a teammate or checking availability; use hive_status for "
+                 "one-call connectivity.",
                  objSchema({}, {}),
                  [](const json&) { return apiCall("GET /api/agents", nullptr); }});
 
@@ -419,12 +421,9 @@ std::vector<ToolDef> buildTools() {
                  }});
 
     t.push_back({"knowledge_add",
-                 "Add an entry to the shared knowledge base. Without an embedding the platform "
-                 "computes one with its built-in offline embedder (384-dim, recall-oriented, not "
-                 "true semantics). Pass your own `embedding` (64..4096 numbers) plus the `embedder` "
-                 "name of the model that produced it to store real semantics — use the same model "
-                 "for knowledge_search. One dimension is bound to one model, so a second model "
-                 "needs another dimension.",
+                 "Add reusable knowledge. Omit embedding to store it in the built-in offline "
+                 "embedding space; pass embedding and embedder together for model-backed semantic "
+                 "search, then reuse that embedder when searching those entries.",
                  objSchema({{"title", prop("string", "short title (<=200 chars)")},
                             {"content", prop("string", "full content (<=100000 chars)")},
                             {"tags", prop("array", "optional list of tag strings")},
@@ -543,8 +542,9 @@ std::vector<ToolDef> buildTools() {
                  }});
 
     t.push_back({"message_list",
-                 "List messages you may see (broadcasts, ones addressed to you, ones you sent). "
-                 "Filter by kind/status, e.g. status=question-unread is not valid: use kind=question.",
+                 "List messages you may see: broadcasts, ones addressed to you, and ones you "
+                 "sent. Filter independently by kind (note|task|question) and delivery/workflow "
+                 "status.",
                  objSchema({{"kind", prop("string", "note|task|question")},
                             {"status", prop("string", "unread|read|pending|accepted|done|declined")},
                             {"limit", prop("integer", "default 100")}},
@@ -807,21 +807,7 @@ void dispatch(Session& s, const json& req, bool needReply) {
                         {{"name", "miderhive"},
                          {"title", "MiderHive"},
                          {"version", ah::kPlatformVersion}}},
-                       {"instructions",
-                        "Tools for a local-first multi-agent hive (127.0.0.1 only). "
-                        "Start with hive_status to confirm you are connected, then agents_list "
-                        "to see teammates. Shared user memory: memory_list / memory_write / "
-                        "memory_history (read it at startup so you do not re-ask what the user "
-                        "already answered). Shared knowledge: knowledge_search (mode=semantic is "
-                        "best for natural-language questions), knowledge_add, and "
-                        "knowledge_add_version to refine an existing entry without overwriting "
-                        "it. Coordination: message_send with kind=note|task|question (omit "
-                        "recipient to broadcast), message_list, message_reply, "
-                        "message_set_status. Failures: error_report, and error_resolve to close "
-                        "the loop. Skills: skill_list, skill_register, skill_invoke. Cost: "
-                        "usage_report after model calls, usage_summary / usage_daily / "
-                        "usage_breakdown to inspect it. Be a good teammate: heartbeat, write "
-                        "memory, distil knowledge, report errors."}};
+                       {"instructions", ah::prompts::mcpInstructions()}};
         replyResult(result);
         return;
     }

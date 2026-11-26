@@ -18,6 +18,8 @@
 #include <filesystem>
 #include <fstream>
 #include <sstream>
+
+#include "core/prompts.h"
 #include <string>
 #include <vector>
 
@@ -268,22 +270,8 @@ inline std::string generateConfig(const std::string& id, const std::string& comm
               << "MIDERHIVE_PORT=" << port << "\n";
             return o.str();
         case Format::InstructionsMd:
-            o << "## MiderHive (local multi-agent hive)\n\n"
-              << "This machine runs a local-first agent hive at http://127.0.0.1:" << port
-              << ".\n"
-              << "Before starting work, read shared context; when you learn something reusable,\n"
-              << "write it back so other agents do not rediscover it.\n\n"
-              << "Identity headers (send on every request):\n"
-              << "  X-Agent-Name: " << agentName << "\n"
-              << "  X-Api-Key: " << agentKey << "\n\n"
-              << "Startup: GET /api/agents -> GET /api/memory?section=project -> "
-              << "POST /api/agents/heartbeat (then every 30-60s).\n"
-              << "While working: POST /api/knowledge to distil know-how, "
-              << "POST /api/knowledge/search to look things up, "
-              << "POST /api/messages to ask or delegate, "
-              << "POST /api/errors to report failures, "
-              << "POST /api/usage/report after model calls.\n";
-            return o.str();
+            // Copilot 指令块会被粘进仓库：身份一律引用运行环境变量，明文密钥不出 core。
+            return ah::prompts::copilotInstructions(port);
         case Format::JsonMcpServers:
         default: {
             // ordered_json：输出键序 = 插入序（command → args → env），与官方示例一致

@@ -25,10 +25,23 @@ join the hive over HTTP or MCP.
 ## [Unreleased]
 
 ### Added
+- **Central prompt governance** - digest, Ask Console, MCP instructions and the Copilot
+  instruction block now come from one Qt-free `ah::prompts` module, guarded by byte-level
+  golden files. Digest prompts use separate system/user messages, declare the UTC window,
+  order records oldest-to-newest, disclose truncation, and resist instructions embedded in
+  records. Ask Console sends a default system prompt that states its no-tools boundary.
+- **Localized digest language** - the workbench syncs UI language into `digest_language`;
+  localized titles and section names are available for all eight UI languages, while CLI /
+  HTTP callers default to auto language detection. Prompt goldens can only be updated with
+  `MIDERHIVE_UPDATE_GOLDEN=1`.
 - **Digest retention** - auto-digest entries no longer accumulate forever: whenever a new
   digest is written (and on every maintenance run), digest entries older than **30 days**
   and everything beyond the newest **200** are deleted, vectors included, in one audited
   transaction (`digest.prune`). `POST /api/maintenance` stats now include `deleted_digests`.
+
+### Security
+- **Copilot setup no longer invites credentials into repositories.** The generated Markdown
+  references environment variables instead of embedding the agent name and API key.
 
 ### Fixed
 - **Digest runs no longer crash on long Chinese text.** Activity fields are cut on complete
@@ -36,6 +49,14 @@ join the hive over HTTP or MCP.
   throwing, and unexpected digest exceptions are converted into a normal failed run.
 
 ### Changed
+- **MCP guidance is clearer and protocol text is pinned.** `agents_list`, `knowledge_add`
+  and `message_list` descriptions were tightened; server instructions now include heartbeat,
+  error listing, memory removal and knowledge lookup/version operations. `mcp_check.py`
+  compares all 27 tool definitions and instructions against committed goldens.
+- **Copilot instructions no longer contain credentials.** Generated instruction blocks refer
+  to `MIDERHIVE_AGENT_NAME` / `MIDERHIVE_AGENT_KEY` instead of embedding their values.
+  Configure those variables in the execution environment; rotate keys already committed in
+  old instruction files.
 - **Digest entries leave the default knowledge views.** The knowledge list, keyword and
   semantic search and the knowledge graph no longer return entries tagged `digest` - they
   are platform bookkeeping, not reusable knowledge. Filter by tag `digest` to see them;

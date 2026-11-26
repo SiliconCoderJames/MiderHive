@@ -227,7 +227,11 @@ MIDERHIVE_PORT=8787
 ### GitHub Copilot
 
 Copilot 不支持 MCP。向导会生成一段 HTTP 指令块，粘进仓库的
-`.github/copilot-instructions.md`，Copilot 就会按同样的凭据调用本工作台的 HTTP API。
+`.github/copilot-instructions.md`。指令块**不包含**身份名或密钥，只在请求时引用
+`MIDERHIVE_AGENT_NAME` 和 `MIDERHIVE_AGENT_KEY`；请先在 Copilot 实际执行命令的环境中
+注入这两个变量。GitHub 托管 runner 无法访问你电脑上的 `127.0.0.1`，只有能访问本机
+HTTP 服务的执行环境才能直接使用这段指令。若曾把旧版含密钥的指令块提交进仓库，请删除
+明文并轮换该 Agent 密钥。
 
 ## 工具一览（27 个）
 

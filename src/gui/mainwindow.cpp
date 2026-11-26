@@ -351,6 +351,7 @@ void MainWindow::applyLanguage() {
     }
     if (const auto* li = i18n::langInfo(i18n::g_lang))
         langBtn_->setText(QString::fromUtf8(li->nativeName));
+    syncDigestLanguage();
     langBtn_->setToolTip(i18n::trs("切换语言", "Switch language"));
     settingsBtn_->setToolTip(i18n::trs("设置", "Settings"));
     settingsBtn_->setAccessibleName(i18n::trs("设置", "Settings"));
@@ -369,6 +370,16 @@ void MainWindow::applyLanguage() {
     // 漏译由 gui_selftest 的「英文模式全控件扫描」断言把守，漏一处即红。
     for (auto* panel : panels_) panel->retranslate();
     updateStatusBar();
+}
+
+void MainWindow::syncDigestLanguage() {
+    const auto* li = i18n::langInfo(i18n::g_lang);
+    if (!li) return;
+    std::string err;
+    if (!platform_.setDigestLanguage(li->id, err)) {
+        ui::Toast::show(this, i18n::trs("摘要语言未同步：", "Digest language not synced: ") +
+                                  ui::humanError(QString::fromStdString(err)), false);
+    }
 }
 
 void MainWindow::rebuildPanels() {

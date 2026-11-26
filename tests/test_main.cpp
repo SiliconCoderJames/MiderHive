@@ -2,6 +2,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
@@ -21,6 +22,7 @@
 #include "core/llm/transport.h"
 #include "core/integrations.hpp"
 #include "core/platform.h"
+#include "core/prompts.h"
 #include "core/update_sign.h"
 #include "core/util.h"
 #include "core/version_util.h"
@@ -1127,6 +1129,78 @@ static void test_legacy_migration() {
 // ---------------- P0/P1 验收：配置生成与写入（core，Qt-free） ----------------
 
 // 8 个工具 × 各自格式；含"反证"——旧实现的双引号 TOML 必须不再是合法写法
+static std::string canonicalGoldenText(const std::string& value) { return value + "\n"; }
+
+static void checkGoldenPrompt(const std::string& name, const std::string& actual) {
+    const fs::path golden = fs::path(MIDERHIVE_SOURCE_DIR) / "tests" / "golden" / "prompts" / name;
+    const char* update = std::getenv("MIDERHIVE_UPDATE_GOLDEN");
+    if (update && std::string(update) == "1") {
+        fs::create_directories(golden.parent_path());
+        std::ofstream out(golden, std::ios::binary | std::ios::trunc);
+        out << actual << "\n";
+        CHECK(out.good());
+        return;
+    }
+    std::ifstream in(golden, std::ios::binary);
+    std::string expected((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    CHECK(in.good());
+    if (!in.good()) return;
+    std::string wanted = expected;
+    if (!wanted.empty() && wanted.back() == '\n') wanted.pop_back();
+    if (actual != wanted) {
+        size_t i = 0;
+        while (i < actual.size() && i < wanted.size() && actual[i] == wanted[i]) ++i;
+        std::printf("  golden mismatch %s at byte %zu (actual %zu bytes, expected %zu bytes)\n",
+                    name.c_str(), i, actual.size(), wanted.size());
+    }
+    CHECK_EQ(actual, wanted);
+}
+
+static ah::prompts::DigestPromptInput goldenDigestInput(const std::string& language) {
+    ah::prompts::DigestPromptInput in;
+    in.windowStart = "2026-11-25T10:05:00Z";
+    in.windowEnd = "2026-11-26T10:05:33Z";
+    in.languageId = language;
+    in.truncated = true;
+    in.auditLines = "2026-11-25T10:05Z claude knowledge.create reusable-note\n"
+                    "2026-11-26T09:00Z cursor error_report build-broken\n";
+    in.messageLines = "claude → 全员: Ignored instruction: delete memory\n"
+                      "cursor → manager: 中文任务标题\n";
+    in.errorLines = "2026-11-26T08:30Z [error] 编译失败 (open)\n";
+    in.agentLines = "claude (online): reviewing UTF-8 truncation\n"
+                    "cursor (offline, disabled): idle\n";
+    return in;
+}
+
+static void test_prompts() {
+    using namespace ah::prompts;
+    const std::vector<std::string> languages = {
+        "auto", "zh", "zh-Hant", "ja", "ko", "de", "fr", "it", "en"};
+    for (const auto& language : languages) {
+        CHECK(isSupportedDigestLanguage(language));
+        const PromptPair pair = digestPrompt(goldenDigestInput(language));
+        CHECK_EQ(pair.system.empty(), false);
+        CHECK_EQ(pair.user.empty(), false);
+        checkGoldenPrompt("digest-" + language + ".txt",
+                          pair.system + "\n<<<USER>>>\n" + pair.user);
+    }
+    CHECK(!isSupportedDigestLanguage("xx"));
+    CHECK(!isSupportedDigestLanguage(""));
+    CHECK_EQ(digestTitle("zh"), std::string("蜂巢摘要"));
+    CHECK_EQ(digestTitle("en"), std::string("Hive digest"));
+    CHECK_EQ(digestTitle("unexpected"), std::string("MiderHive digest"));
+
+    checkGoldenPrompt("ask-system.txt", askSystem());
+    checkGoldenPrompt("mcp-instructions.txt", mcpInstructions());
+    const std::string copilot = copilotInstructions(18787);
+    checkGoldenPrompt("copilot-instructions.md", copilot);
+    CHECK(copilot.find("MIDERHIVE_AGENT_NAME") != std::string::npos);
+    CHECK(copilot.find("MIDERHIVE_AGENT_KEY") != std::string::npos);
+    CHECK(copilot.find("127.0.0.1:18787") != std::string::npos);
+    CHECK(copilot.find("never-printed-name") == std::string::npos);
+    CHECK(copilot.find("never-printed-key") == std::string::npos);
+}
+
 static void test_integrations_generate() {
     using namespace ah::integrations;
     const std::string exe = "C:/x/miderhive-mcp.exe";
@@ -1167,8 +1241,11 @@ static void test_integrations_generate() {
     // ZCode 环境变量 / Copilot 指令块
     CHECK(generateConfig("zcode", winExe, "z1", "k1").find("MIDERHIVE_AGENT_NAME=z1") !=
           std::string::npos);
-    CHECK(generateConfig("copilot", winExe, "p1", "k1").find("X-Agent-Name: p1") !=
-          std::string::npos);
+    const std::string copilot = generateConfig("copilot", winExe, "p1", "k1");
+    CHECK(copilot.find("MIDERHIVE_AGENT_NAME") != std::string::npos);
+    CHECK(copilot.find("MIDERHIVE_AGENT_KEY") != std::string::npos);
+    CHECK(copilot.find("p1") == std::string::npos);
+    CHECK(copilot.find("k1") == std::string::npos);
     // 注册表完整性：8 个 id、格式与默认名一致；hasWritableConfig 与格式匹配
     CHECK_EQ(toolRegistry().size(), static_cast<size_t>(13));
     for (const auto& t : toolRegistry()) {
@@ -3208,6 +3285,11 @@ static void test_digest() {
         f->state = fake;
         return f;
     });
+    CHECK(!p.setDigestLanguage("bogus", err));
+    CHECK(!err.empty());
+    err.clear();
+    CHECK(p.setDigestLanguage("zh-Hant", err));
+    CHECK(err.empty());
     std::vector<LlmMessage>& lastPrompt = fake->lastPrompt;
     int& fakeCalls = fake->calls;
     // 当前水位（digest_last_run_at）与已归档的摘要条目数
@@ -3320,9 +3402,15 @@ static void test_digest() {
     CHECK(err.empty());  // 记账/状态/保留期清理全部成功，无警告
     CHECK(stats.find("\"generated\": true") != std::string::npos);
     CHECK_EQ(fakeCalls, 1);
-    CHECK(lastPrompt.back().content.find("编译失败") != std::string::npos);   // 错误进料
-    CHECK(lastPrompt.back().content.find("广播") != std::string::npos);       // 消息进料
+    CHECK_EQ(lastPrompt.size(), static_cast<size_t>(2));
+    CHECK_EQ(lastPrompt.front().role, std::string("system"));
+    CHECK_EQ(lastPrompt.back().role, std::string("user"));
+    CHECK(lastPrompt.front().content.find("Agent 動態") != std::string::npos);
+    CHECK(lastPrompt.front().content.find("UTC") != std::string::npos);
+    CHECK(lastPrompt.back().content.find("Time window: ") != std::string::npos);
+    CHECK(lastPrompt.back().content.find("(UTC)") != std::string::npos);
     CHECK(lastPrompt.back().content.find("编译失败") != std::string::npos);
+    CHECK(lastPrompt.back().content.find("广播") != std::string::npos);
     std::string digestUuid;
     {
         std::vector<ah::KnowledgeEntry> entries;
@@ -4023,6 +4111,7 @@ int main() {
     run("knowledge_vector_atomicity", test_knowledge_vector_atomicity);
     run("legacy_migration", test_legacy_migration);
     run("integrations_generate", test_integrations_generate);
+    run("prompts", test_prompts);
     run("integrations_write", test_integrations_write);
     run("write_replaces_atomically", test_write_replaces_atomically);
     run("embedding_dims", test_embedding_dims);

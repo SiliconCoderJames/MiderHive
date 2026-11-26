@@ -272,8 +272,10 @@ int main(int argc, char** argv) {
         chk(zcode.contains("MIDERHIVE_AGENT_NAME=a1") && zcode.contains("MIDERHIVE_PORT"),
             "integrations: zcode 生成环境变量块");
         const QString copilot = ui::integrations::generateConfig("copilot", winExe, "a1", "k1");
-        chk(copilot.contains("X-Agent-Name: a1") && copilot.contains("/api/knowledge"),
-            "integrations: copilot 生成 HTTP 指令块");
+        chk(copilot.contains("MIDERHIVE_AGENT_NAME") &&
+                copilot.contains("MIDERHIVE_AGENT_KEY") && copilot.contains("/api/knowledge") &&
+                !copilot.contains("a1") && !copilot.contains("k1"),
+            "integrations: copilot 生成环境变量身份指令块");
 
         // 八工具注册表：六个用户点名接入的 Agent 都必须在册
         const QStringList ids = {"claude-code", "codex",   "droid",    "dsh",

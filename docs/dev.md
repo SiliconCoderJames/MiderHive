@@ -59,6 +59,10 @@ python scripts\llm_mock_server.py          # 监听 127.0.0.1:8788
 | `powershell -ExecutionPolicy Bypass -File scripts\ui_harness.ps1` | UI：47 个场景的结构快照、Tab 焦点顺序与基线对比，加一组界面规则和"用户状态能否活过自动刷新" | 约 20 秒 |
 | `python scripts\ui_harness_rounds.py --rounds 5` | 把 harness 连跑 5 轮（每轮一个全新数据目录），要求快照和金样逐字节一致 | 每轮 20 秒 |
 
+提示词和 MCP 协议文案有金样保护：`platform_tests` 比较 `tests/golden/prompts/`，
+`mcp_check.py` 比较 `tests/golden/mcp/`。确认是有意变更后，在同一环境下设置
+`MIDERHIVE_UPDATE_GOLDEN=1` 重跑对应检查，人工审阅 diff 后随代码提交；CI 不允许自动改写金样。
+
 这些脚本都只构建、不编译：改了代码先 `cmake --build build --config Release -j 4`。
 
 `ci_local.ps1` 和 `ui_harness.ps1` 的退出码就是结果，任何一项失败都是非 0。

@@ -1,0 +1,625 @@
+[
+  {
+    "name": "hive_status",
+    "description": "One-call connectivity check: is the platform reachable, which identity am I using, who else is in the hive, and how many tokens were used this week. Call this first if you are unsure whether MiderHive is up.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    }
+  },
+  {
+    "name": "agents_list",
+    "description": "List all agents in the hive with role, online status and current task. Use when choosing a teammate or checking availability; use hive_status for one-call connectivity.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    }
+  },
+  {
+    "name": "heartbeat",
+    "description": "Announce what you are working on so teammates see your status. Call when picking up or finishing work.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "current_task": {
+          "description": "short free-text status, may be empty",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  },
+  {
+    "name": "memory_list",
+    "description": "List shared memory entries (is_latest only). Optionally filter by section (project/preference/work_style/decision/environment).",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "section": {
+          "description": "optional section filter",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  },
+  {
+    "name": "memory_write",
+    "description": "Create or update a shared memory key. Append-only: the old version is kept. Pass base_version of the version you read to refuse overwriting others' updates (409 on conflict).",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "base_version": {
+          "description": "version you read; omit to force-write",
+          "type": "integer"
+        },
+        "key": {
+          "description": "key within the section",
+          "type": "string"
+        },
+        "section": {
+          "description": "project|preference|work_style|decision|environment",
+          "type": "string"
+        },
+        "value": {
+          "description": "value to store (<=20000 chars)",
+          "type": "string"
+        }
+      },
+      "required": [
+        "section",
+        "key",
+        "value"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "memory_history",
+    "description": "List every version of one memory key, newest first.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "key": {
+          "description": "key",
+          "type": "string"
+        },
+        "section": {
+          "description": "section",
+          "type": "string"
+        }
+      },
+      "required": [
+        "section",
+        "key"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "memory_remove",
+    "description": "Delete a memory key with all its versions. Manager (zcode) only.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "key": {
+          "description": "key",
+          "type": "string"
+        },
+        "section": {
+          "description": "section",
+          "type": "string"
+        }
+      },
+      "required": [
+        "section",
+        "key"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "knowledge_add",
+    "description": "Add reusable knowledge. Omit embedding to store it in the built-in offline embedding space; pass embedding and embedder together for model-backed semantic search, then reuse that embedder when searching those entries.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "category": {
+          "description": "optional category",
+          "type": "string"
+        },
+        "content": {
+          "description": "full content (<=100000 chars)",
+          "type": "string"
+        },
+        "embedder": {
+          "description": "name of the model that produced `embedding`; REQUIRED when embedding is given",
+          "type": "string"
+        },
+        "embedding": {
+          "description": "optional vector you computed (64..4096 numbers); omit to use the built-in embedder",
+          "type": "array"
+        },
+        "tags": {
+          "description": "optional list of tag strings",
+          "type": "array"
+        },
+        "title": {
+          "description": "short title (<=200 chars)",
+          "type": "string"
+        }
+      },
+      "required": [
+        "title",
+        "content"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "knowledge_search",
+    "description": "Search the knowledge base. mode=keyword does substring match; mode=semantic does vector similarity (best for natural-language questions). Pass the same embedding you wrote the entry with (64..4096 numbers) to search entries created with a model-supplied embedding; omit it to search the built-in embedding space.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "embedding": {
+          "description": "optional query vector; only used with mode=semantic",
+          "type": "array"
+        },
+        "limit": {
+          "description": "max hits, default 20",
+          "type": "integer"
+        },
+        "mode": {
+          "description": "keyword (default) or semantic",
+          "type": "string"
+        },
+        "query": {
+          "description": "search text",
+          "type": "string"
+        },
+        "tag": {
+          "description": "optional tag filter",
+          "type": "string"
+        }
+      },
+      "required": [
+        "query"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "knowledge_list",
+    "description": "Browse latest knowledge entries, newest first.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "limit": {
+          "description": "default 100",
+          "type": "integer"
+        },
+        "tag": {
+          "description": "optional tag filter",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  },
+  {
+    "name": "knowledge_get",
+    "description": "Read the latest version of one knowledge entry by uuid.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "uuid": {
+          "description": "knowledge entry uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "uuid"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "knowledge_versions",
+    "description": "List every historical version of one knowledge entry, newest first. Versions are append-only: nothing is ever overwritten.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "uuid": {
+          "description": "knowledge entry uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "uuid"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "knowledge_add_version",
+    "description": "Append a new version to an existing knowledge entry (knowledge_get or knowledge_search to find its uuid). The previous version is kept, so this is how you refine shared know-how instead of creating a duplicate entry. Omit title to keep the current one.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "content": {
+          "description": "new full content (<=100000 chars)",
+          "type": "string"
+        },
+        "embedder": {
+          "description": "name of the model that produced `embedding`; REQUIRED when embedding is given",
+          "type": "string"
+        },
+        "embedding": {
+          "description": "optional new vector (64..4096 numbers); omit to re-embed with the built-in embedder",
+          "type": "array"
+        },
+        "title": {
+          "description": "optional new title; omit to keep current",
+          "type": "string"
+        },
+        "uuid": {
+          "description": "knowledge entry uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "uuid",
+        "content"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "message_send",
+    "description": "Send a message. kind=note (default) or task or question. Omit recipient to broadcast to everyone; tasks start as pending and can be accepted/done/declined by the recipient.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "description": "full message body",
+          "type": "string"
+        },
+        "kind": {
+          "description": "note | task | question, default note",
+          "type": "string"
+        },
+        "recipient": {
+          "description": "target agent name; omit to broadcast",
+          "type": "string"
+        },
+        "subject": {
+          "description": "one-line summary",
+          "type": "string"
+        }
+      },
+      "required": [
+        "subject",
+        "body"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "message_list",
+    "description": "List messages you may see: broadcasts, ones addressed to you, and ones you sent. Filter independently by kind (note|task|question) and delivery/workflow status.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "description": "note|task|question",
+          "type": "string"
+        },
+        "limit": {
+          "description": "default 100",
+          "type": "integer"
+        },
+        "status": {
+          "description": "unread|read|pending|accepted|done|declined",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  },
+  {
+    "name": "message_set_status",
+    "description": "Update a message's status: read for notes/questions; pending->accepted->done or declined for tasks.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "status": {
+          "description": "read|accepted|done|declined",
+          "type": "string"
+        },
+        "uuid": {
+          "description": "message uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "uuid",
+        "status"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "message_reply",
+    "description": "Reply to a message (message_list to find its uuid). Replying also marks the parent message as read, so this is the normal way to answer a question or report progress back on a task.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "description": "reply text (<=50000 chars)",
+          "type": "string"
+        },
+        "uuid": {
+          "description": "uuid of the message being replied to",
+          "type": "string"
+        }
+      },
+      "required": [
+        "uuid",
+        "body"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "error_report",
+    "description": "Report an error or blocker to the hive so it shows up on the dashboard alerts.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "detail": {
+          "description": "what happened, context, reproduction",
+          "type": "string"
+        },
+        "severity": {
+          "description": "info|warning|error|critical, default error",
+          "type": "string"
+        },
+        "source": {
+          "description": "component/module that hit the error",
+          "type": "string"
+        },
+        "stack_trace": {
+          "description": "optional stack trace",
+          "type": "string"
+        },
+        "title": {
+          "description": "one-line summary",
+          "type": "string"
+        }
+      },
+      "required": [
+        "title",
+        "detail"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "error_list",
+    "description": "List error reports. status=open (default) shows unresolved ones.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "limit": {
+          "description": "default 200",
+          "type": "integer"
+        },
+        "severity": {
+          "description": "info|warning|error|critical",
+          "type": "string"
+        },
+        "status": {
+          "description": "open|resolved, default open",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  },
+  {
+    "name": "error_resolve",
+    "description": "Mark an error report resolved with a note. Manager (zcode) only.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "notes": {
+          "description": "how it was resolved",
+          "type": "string"
+        },
+        "uuid": {
+          "description": "error uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "uuid"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "skill_list",
+    "description": "List skills registered by agents, with input schema and owner.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "category": {
+          "description": "optional category filter",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  },
+  {
+    "name": "skill_invoke",
+    "description": "Record a skill invocation (the platform logs params/result/tokens/duration for audit and budget accounting; the actual work is performed by the caller). The skill must exist (skill_list to discover). Params are validated against the registered param_schema (missing required keys or wrong top-level types are rejected).",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "duration_ms": {
+          "description": "how long the work took",
+          "type": "integer"
+        },
+        "name": {
+          "description": "registered skill name",
+          "type": "string"
+        },
+        "params": {
+          "description": "arguments matching the skill's param schema",
+          "type": "object"
+        },
+        "reference_id": {
+          "description": "optional uuid of the message/task/error that motivated this call, for collaboration traceability",
+          "type": "string"
+        },
+        "result_summary": {
+          "description": "what the invocation produced",
+          "type": "string"
+        },
+        "status": {
+          "description": "success|failed, default success",
+          "type": "string"
+        },
+        "tokens_in": {
+          "description": "tokens consumed, input",
+          "type": "integer"
+        },
+        "tokens_out": {
+          "description": "tokens consumed, output",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "skill_register",
+    "description": "Publish a skill to the hive's skill market so any agent can discover and invoke it (skill_list to browse, skill_invoke to log a call). Registering is idempotent per name. param_schema is a JSON Schema object describing the arguments callers must pass; later invocations are validated against it.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "category": {
+          "description": "optional grouping label",
+          "type": "string"
+        },
+        "description": {
+          "description": "what the skill does (<=2000 chars)",
+          "type": "string"
+        },
+        "display_name": {
+          "description": "human-friendly title",
+          "type": "string"
+        },
+        "name": {
+          "description": "unique skill name (<=64 chars), e.g. code-review",
+          "type": "string"
+        },
+        "param_schema": {
+          "description": "optional JSON Schema for the arguments",
+          "type": "object"
+        }
+      },
+      "required": [
+        "name",
+        "description"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "usage_summary",
+    "description": "This week's token usage: total, budget, remaining, alert level, per-agent split.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    }
+  },
+  {
+    "name": "usage_report",
+    "description": "Report the tokens a model call consumed so the hive's budget view stays accurate. Pass an idempotency_key to make retries safe: a repeated key is counted once and the response reports duplicate=true. The response carries the live weekly balance and alert level — reporting is never blocked (only the platform's own digest calls are budget-gated).",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "call_type": {
+          "description": "optional label, e.g. chat|skill|review",
+          "type": "string"
+        },
+        "idempotency_key": {
+          "description": "optional unique key so a retry is not double-counted (<=200 chars)",
+          "type": "string"
+        },
+        "model": {
+          "description": "optional model name, e.g. claude-sonnet-4",
+          "type": "string"
+        },
+        "reference_id": {
+          "description": "optional uuid or label tying this spend to a task",
+          "type": "string"
+        },
+        "tokens_in": {
+          "description": "prompt/input tokens (>=0)",
+          "type": "integer"
+        },
+        "tokens_out": {
+          "description": "completion/output tokens (>=0)",
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    }
+  },
+  {
+    "name": "usage_daily",
+    "description": "Day-by-day token usage for the last N days (missing days filled with 0).",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "days": {
+          "description": "1..90, default 14",
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    }
+  },
+  {
+    "name": "usage_breakdown",
+    "description": "Token usage sliced by time range, agent and model in one call — the same data the Usage panel shows. Use it to answer 'who spent what on which model'.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "agent": {
+          "description": "optional agent name filter",
+          "type": "string"
+        },
+        "days": {
+          "description": "1..90, default 14",
+          "type": "integer"
+        },
+        "model": {
+          "description": "optional model name filter",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  }
+]
