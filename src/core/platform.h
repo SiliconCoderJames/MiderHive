@@ -311,6 +311,9 @@ private:
                                bool* created = nullptr);
     // llmConfigGet 的持锁变体（llmAsk 在已持锁路径上复用）
     bool llmConfigGetLocked(ah::llm::LlmConfig& out, bool& configured, std::string& err);
+    // 摘要执行体：digestRunOnce 公开入口统一兜住意外异常（须持无锁调用）
+    bool digestRunOnceImpl(const std::string& actor, std::string& statsJson, std::string& err,
+                           std::function<void()>* cancelOut);
     // settings 表单键 upsert（须持 mutex_）
     bool setSettingLocked(const std::string& key, const std::string& value, std::string& err);
     // 接入拒接原因（须持锁）：空 = 放行；否则为随 403 下发的人话

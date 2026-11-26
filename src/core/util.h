@@ -103,6 +103,8 @@ std::string weekStartIso();               // 本周一（UTC 00:00）
 bool parseIso(const std::string& iso, std::time_t& out);  // 解析本平台生成的 ISO 时间
 std::string isoDaysAgo(int days);         // days 天前的 UTC ISO8601（维护轮转用）
 std::vector<uint32_t> utf8Codepoints(const std::string& s);
+// 在 maxBytes 内保留完整 UTF-8 字符；发生截断时追加 U+2026。输入应是合法 UTF-8。
+std::string utf8Truncate(const std::string& s, size_t maxBytes);
 std::string toLower(const std::string& s);
 std::string join(const std::vector<std::string>& v, const std::string& sep);
 

@@ -306,6 +306,21 @@ bool parseIso(const std::string& iso, std::time_t& out) {
     return out != static_cast<std::time_t>(-1);
 }
 
+std::string utf8Truncate(const std::string& s, size_t maxBytes) {
+    size_t used = 0;
+    while (used < s.size()) {
+        const unsigned char lead = static_cast<unsigned char>(s[used]);
+        size_t len = 1;
+        if (lead >= 0xF0) len = 4;
+        else if (lead >= 0xE0) len = 3;
+        else if (lead >= 0xC0) len = 2;
+        if (used + len > maxBytes || used + len > s.size()) break;
+        used += len;
+    }
+    if (used >= s.size()) return s;
+    return s.substr(0, used) + "\u2026";
+}
+
 std::vector<uint32_t> utf8Codepoints(const std::string& s) {
     std::vector<uint32_t> out;
     out.reserve(s.size());

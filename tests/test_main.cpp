@@ -7,6 +7,7 @@
 #include <iomanip>
 #include <iterator>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <thread>
 
@@ -69,6 +70,30 @@ static void test_sha256() {
     CHECK_EQ(ah::sha256Hex("abc"),
              "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
     CHECK_EQ(ah::sha256Hex(""), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+}
+
+static void test_utf8_truncate() {
+    const std::string text = "a中文😀end";
+    CHECK_EQ(ah::utf8Truncate(text, 100), text);
+    CHECK_EQ(ah::utf8Truncate(text, text.size()), text);
+    CHECK_EQ(ah::utf8Truncate("", 16), std::string(""));
+    CHECK_EQ(ah::utf8Truncate("abc", 3), std::string("abc"));
+    CHECK_EQ(ah::utf8Truncate(text, 4), std::string("a中…"));
+    CHECK_EQ(ah::utf8Truncate(text, 7), std::string("a中文…"));
+    CHECK_EQ(ah::utf8Truncate(text, 5), std::string("a中…"));
+    CHECK_EQ(ah::utf8Truncate("中文", 2), std::string("…"));
+    for (const auto& value :
+         {ah::utf8Truncate(text, 2), ah::utf8Truncate(text, 4),
+          ah::utf8Truncate(text, 5), ah::utf8Truncate(text, 7)}) {
+        json serialized = value;
+        std::string dumped;
+        try {
+            dumped = serialized.dump();
+        } catch (const std::exception&) {
+            dumped.clear();
+        }
+        CHECK(!dumped.empty());
+    }
 }
 
 static void test_week_start() {
@@ -2865,6 +2890,17 @@ static void test_llm_protocols() {
         CHECK(lastBody.find("\"stream\"") == std::string::npos);
         CHECK_EQ(lastAuth, "Bearer " + kKey);
     }
+    // 截断错误曾把 UTF-8 汉字切成残缺序列；默认 strict dump 会抛异常。
+    // 序列化必须兜底为替换字符，请求仍能到达 mock 服务端。
+    {
+        const std::string broken = "任务描述\xE4\xB8";
+        auto cli = makeClient(cfg);
+        std::string err;
+        LlmReply r = cli->complete({{"user", broken}}, nullptr, err);
+        CHECK(err.empty());
+        CHECK_EQ(r.text, std::string("hi"));
+        CHECK(lastBody.find("\xEF\xBF\xBD") != std::string::npos);
+    }
     // OpenAI 流式：SSE 分帧 + 增量透传 + include_usage 末块
     {
         auto cli = makeClient(cfg);
@@ -2896,6 +2932,11 @@ static void test_llm_protocols() {
         CHECK_EQ(lastVer, std::string("2023-06-01"));
         CHECK(lastBody.find("\"system\":\"be brief\"") != std::string::npos);
         CHECK(lastBody.find("\"role\":\"system\"") == std::string::npos);  // system 不进 messages
+        std::string err2;
+        LlmReply badUtf8 = cli->complete({{"user", "任务描述\xE4\xB8"}}, nullptr, err2);
+        CHECK(err2.empty());
+        CHECK_EQ(badUtf8.text, std::string("answer"));
+        CHECK(lastBody.find("\xEF\xBF\xBD") != std::string::npos);
     }
     // Anthropic 流式：message_start/content_block_delta/message_delta 三处拼装
     {
@@ -3136,6 +3177,7 @@ static void test_digest() {
         std::vector<LlmMessage> lastPrompt;  // 最近一次发给模型的 prompt
         std::string text = "摘要：Agent 动态正常；无未解决错误；建议沉淀检索经验。";
         std::string failWith;  // 非空 = 模型调用以该错误失败
+        bool throwWith = false;  // true = complete 抛出意外异常
         int calls = 0;
     };
     auto fake = std::make_shared<FakeState>();
@@ -3147,6 +3189,8 @@ static void test_digest() {
                           std::string& e) override {
             ++state->calls;
             state->lastPrompt = h;
+            if (state->throwWith)
+                throw std::runtime_error("injected complete failure");
             if (!state->failWith.empty()) {
                 e = state->failWith;
                 return {};
@@ -3721,6 +3765,25 @@ static void test_digest() {
     CHECK_EQ(digestEntryCount(), static_cast<int64_t>(7));
     CHECK_EQ(fakeCalls, callsHeadroom + 1);
 
+    // ---- 意外异常不得越过公开入口，也不能卡死下一次调用 ----
+    newActivity("异常注入路径的新活动");
+    const int callsBeforeThrow = fakeCalls;
+    const std::string wmBeforeThrow = watermarkOf();
+    fake->throwWith = true;
+    stats.clear();
+    err.clear();
+    CHECK(!p.digestRunOnce("zcode", stats, err));
+    CHECK(err.find("unexpected digest failure") != std::string::npos);
+    CHECK(err.find("injected complete failure") != std::string::npos);
+    CHECK(stats.empty());
+    CHECK_EQ(fakeCalls, callsBeforeThrow + 1);
+    CHECK_EQ(watermarkOf(), wmBeforeThrow);
+    fake->throwWith = false;
+    CHECK(p.digestRunOnce("zcode", stats, err));
+    CHECK(statsJsonOf()["generated"] == true);
+    CHECK(err.empty());
+    CHECK(fake->lastPrompt.back().content.find("异常注入路径的新活动") != std::string::npos);
+
     p.shutdown();
     fs::remove_all(tmp);
 }
@@ -3947,6 +4010,7 @@ int main() {
         fn();
     };
     run("sha256", test_sha256);
+    run("utf8_truncate", test_utf8_truncate);
     run("rsa_verify", test_rsa_verify);
     run("install_detection", test_install_detection);
     run("non_ascii_home", test_non_ascii_home);

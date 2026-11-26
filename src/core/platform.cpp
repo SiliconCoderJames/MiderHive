@@ -1848,6 +1848,23 @@ bool Platform::digestPruneLocked(const std::string& actor, int64_t& deleted, std
 
 bool Platform::digestRunOnce(const std::string& actor, std::string& statsJson, std::string& err,
                              std::function<void()>* cancelOut) {
+    // 这是三路调用（GUI 手动/调度、HTTP）的共同边界。意外异常转成普通失败，
+    // 避免裸线程调用方把进程带走；已知失败路径仍走 impl 的常规状态处理。
+    try {
+        return digestRunOnceImpl(actor, statsJson, err, cancelOut);
+    } catch (const std::exception& e) {
+        statsJson.clear();
+        err = std::string("unexpected digest failure: ") + e.what();
+        return false;
+    } catch (...) {
+        statsJson.clear();
+        err = "unexpected digest failure: unknown exception";
+        return false;
+    }
+}
+
+bool Platform::digestRunOnceImpl(const std::string& actor, std::string& statsJson,
+                                 std::string& err, std::function<void()>* cancelOut) {
     // 重入闸（审计 M3）：GUI 调度器/手动按钮/HTTP 端点三路并发各自以为是唯一
     // 调用方——双跑会双倍花费 + 同批料生成两条摘要。Platform 内统一闸。
     if (digestInFlight_.exchange(true)) {
@@ -1987,12 +2004,13 @@ bool Platform::digestRunOnce(const std::string& actor, std::string& statsJson, s
     }
 
     // ---- 拼 prompt（中文，分节；各字段截断防单条失控）----
-    auto cut = [](const std::string& s, size_t n) {
-        return s.size() <= n ? s : s.substr(0, n) + "…";
+    auto cut = [](const std::string& s, size_t n) { return utf8Truncate(s, n); };
+    auto minute = [](const std::string& utcIso) {
+        return utcIso.size() >= 16 ? utcIso.substr(0, 16) + "Z" : utcIso;
     };
     std::string auditLines, msgLines, errLines, agentLines;
     for (const auto& r : audits)
-        auditLines += cut(r.created_at, 16) + " " + cut(r.actor, 40) + " " + cut(r.action, 40) +
+        auditLines += minute(r.created_at) + " " + cut(r.actor, 40) + " " + cut(r.action, 40) +
                       (r.target.empty() ? "" : " → " + cut(r.target, 60)) + "\n";
     for (const auto& m : msgs)
         msgLines += cut(m.sender, 40) + " → " +

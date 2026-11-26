@@ -30,6 +30,11 @@ join the hive over HTTP or MCP.
   and everything beyond the newest **200** are deleted, vectors included, in one audited
   transaction (`digest.prune`). `POST /api/maintenance` stats now include `deleted_digests`.
 
+### Fixed
+- **Digest runs no longer crash on long Chinese text.** Activity fields are cut on complete
+  UTF-8 character boundaries, LLM request serialization replaces malformed bytes instead of
+  throwing, and unexpected digest exceptions are converted into a normal failed run.
+
 ### Changed
 - **Digest entries leave the default knowledge views.** The knowledge list, keyword and
   semantic search and the knowledge graph no longer return entries tagged `digest` - they
