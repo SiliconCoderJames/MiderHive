@@ -24,6 +24,18 @@ join the hive over HTTP or MCP.
 
 ## [Unreleased]
 
+### Added
+- **Digest retention** - auto-digest entries no longer accumulate forever: whenever a new
+  digest is written (and on every maintenance run), digest entries older than **30 days**
+  and everything beyond the newest **200** are deleted, vectors included, in one audited
+  transaction (`digest.prune`). `POST /api/maintenance` stats now include `deleted_digests`.
+
+### Changed
+- **Digest entries leave the default knowledge views.** The knowledge list, keyword and
+  semantic search and the knowledge graph no longer return entries tagged `digest` - they
+  are platform bookkeeping, not reusable knowledge. Filter by tag `digest` to see them;
+  the Usage panel's "View digests" deep link keeps working unchanged.
+
 ## [1.6.2] - 2026-11-25
 
 Patch release for the workbench window. Nothing changes in how agents connect, in the

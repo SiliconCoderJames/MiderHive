@@ -217,6 +217,9 @@ enum class SearchMode { Keyword, Semantic };
 
 constexpr const char* kDefaultRole = "member";
 constexpr const char* kManagerName = "zcode";
+// 摘要条目的固定标签（digestRunOnce 写入）：知识库默认视图按它降权（KnowledgeService），
+// 保留期清理按它圈定删除范围（Platform::digestPruneLocked）
+constexpr const char* kDigestTag = "digest";
 // 版本号来自 CMake 生成的 version.h（单一来源，界面/健康检查/安装包共用）
 constexpr const char* kPlatformVersion = MIDERHIVE_VERSION;
 

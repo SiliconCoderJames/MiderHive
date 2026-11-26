@@ -387,6 +387,11 @@ task:          pending → accepted | declined ; accepted → done
   进度写不进去时，摘要进入暂停——继续重试只会把同一批活动反复摘要、反复计费。暂停后
   本端点与界面上的「立即沉淀」都会被拒并说明原因；重新保存 LLM 或摘要设置、或重启
   MiderHive 后恢复。
+- **保留期与默认视图**：摘要条目按「30 天 + 至多 200 条」双闸自动清理——每轮摘要写库后
+  与每次维护（`POST /api/maintenance`，统计新增 `deleted_digests`）各触发一次，删除与
+  审计 `digest.prune` 同事务留痕。它们也不再进入知识库默认视图：列表、关键词/语义检索
+  与知识图谱均排除 tag 为 `digest` 的条目；显式按 `tag=digest` 过滤即可查看（用量页
+  「查看 digest」深链不受影响）。
 
 ### 4.8 操作日志
 

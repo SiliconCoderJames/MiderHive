@@ -3240,6 +3240,30 @@ static void test_digest() {
         CHECK(ah::digestDue(s, now));
     }
 
+    // 播种过时效旧摘要：下一轮真实摘要写库后，保留期清理应把它们顺带删掉
+    // （digestRunOnce 的 prune 接线；保留期参数边界见下方 maintenanceRun 用例）
+    auto seedDigest = [&](const std::string& title) {
+        ah::KnowledgeEntry e;
+        CHECK(p.knowledgeCreate("user", title, "旧摘要：历史活动已归档。", {ah::kDigestTag},
+                                "蜂巢摘要", {}, "", e, err));
+    };
+    auto backdateDigest = [&](const char* a, const char* b) {
+        ah::Database raw;
+        CHECK(raw.open(dbPath, err));
+        CHECK(raw.query(
+            "UPDATE knowledge_entries SET created_at=? WHERE title IN (?,?)",
+            [&](ah::Stmt& st) {
+                st.bind(1, std::string("2020-01-01T00:00:00Z"));
+                st.bind(2, std::string(a));
+                st.bind(3, std::string(b));
+            },
+            nullptr, err));
+        raw.close();
+    };
+    seedDigest("旧摘要 甲");
+    seedDigest("旧摘要 乙");
+    backdateDigest("旧摘要 甲", "旧摘要 乙");
+
     // ---- 放开预算：取料生成知识条目 + 记账 llm-digest + 水位推进 ----
     {
         std::ofstream lf(ah::fsPath((tmp / "config" / "llm.json").string()), std::ios::trunc);
@@ -3249,16 +3273,20 @@ static void test_digest() {
     CHECK(p.usageSetBudgetConfig("zcode", "tokens", 10'000'000, 1000, err));
     const bool ran = p.digestRunOnce("zcode", stats, err);
     CHECK(ran);
+    CHECK(err.empty());  // 记账/状态/保留期清理全部成功，无警告
     CHECK(stats.find("\"generated\": true") != std::string::npos);
     CHECK_EQ(fakeCalls, 1);
     CHECK(lastPrompt.back().content.find("编译失败") != std::string::npos);   // 错误进料
     CHECK(lastPrompt.back().content.find("广播") != std::string::npos);       // 消息进料
     CHECK(lastPrompt.back().content.find("编译失败") != std::string::npos);
+    std::string digestUuid;
     {
         std::vector<ah::KnowledgeEntry> entries;
         CHECK(p.knowledgeList(10, "digest", entries, err));
+        // 播种的甲/乙已过 30 天保留期，被本轮写库后的清理顺带删掉——只剩新摘要
         CHECK_EQ(entries.size(), std::size_t{1});
         CHECK(entries.front().content.find("摘要") != std::string::npos);
+        digestUuid = entries.front().uuid;
     }
     int64_t digestRows =
         countRows(dbPath, "SELECT COUNT(*) FROM token_usage WHERE source='llm-digest'");
@@ -3273,6 +3301,125 @@ static void test_digest() {
         }
         CHECK(sawRun);
         CHECK(sawSkip);
+    }
+
+    // ---- 摘要降权：默认视图（列表/关键词/语义/图谱）不再出现 digest；
+    // 显式按 tag=digest 过滤 = 明确要看摘要，放行（用量页深链依赖此行为）----
+    {
+        ah::KnowledgeEntry regular;
+        CHECK(p.knowledgeCreate("claude", "MSVC /utf-8 教训",
+                                "中文注释触发 C4819，编译选项加 /utf-8 后解决。",
+                                {"msvc"}, "踩坑", {}, "", regular, err));
+        ah::KnowledgeEntry noteLike;
+        CHECK(p.knowledgeCreate("cursor", "检索经验摘要", "检索前先读用户记忆能省一半探索。",
+                                {"ops"}, "经验", {}, "", noteLike, err));
+        auto inList = [&](const std::vector<ah::KnowledgeEntry>& es, const std::string& uuid) {
+            for (const auto& e : es)
+                if (e.uuid == uuid) return true;
+            return false;
+        };
+        auto inHits = [&](const std::vector<ah::KnowledgeHit>& hs, const std::string& uuid) {
+            for (const auto& h : hs)
+                if (h.entry.uuid == uuid) return true;
+            return false;
+        };
+        std::vector<ah::KnowledgeEntry> es;
+        CHECK(p.knowledgeList(50, "", es, err));
+        CHECK(inList(es, regular.uuid));
+        CHECK(inList(es, noteLike.uuid));
+        CHECK(!inList(es, digestUuid));  // 默认列表：摘要不可见
+        CHECK(p.knowledgeList(50, ah::kDigestTag, es, err));
+        CHECK(inList(es, digestUuid));   // 显式 tag 过滤：可见
+        std::vector<ah::KnowledgeHit> hits;
+        // 关键词 LIKE 路径（<3 码点）：正/负对照都要有
+        CHECK(p.knowledgeSearch("摘要", ah::SearchMode::Keyword, 50, "", hits, err));
+        CHECK(inHits(hits, noteLike.uuid));
+        CHECK(!inHits(hits, digestUuid));
+        CHECK(p.knowledgeSearch("摘要", ah::SearchMode::Keyword, 50, ah::kDigestTag, hits, err));
+        CHECK(inHits(hits, digestUuid));
+        // 关键词 FTS 路径（≥3 码点）
+        CHECK(p.knowledgeSearch("检索经验摘要", ah::SearchMode::Keyword, 50, "", hits, err));
+        CHECK(inHits(hits, noteLike.uuid));
+        CHECK(!inHits(hits, digestUuid));
+        CHECK(p.knowledgeSearch("无未解决错误", ah::SearchMode::Keyword, 50, ah::kDigestTag,
+                                hits, err));
+        CHECK(inHits(hits, digestUuid));
+        // 语义路径（内置嵌入器，摘要与常规条目同一维度表）
+        CHECK(p.knowledgeSearch("摘要", ah::SearchMode::Semantic, 50, "", hits, err));
+        CHECK(!inHits(hits, digestUuid));
+        CHECK(p.knowledgeSearch("摘要", ah::SearchMode::Semantic, 50, ah::kDigestTag, hits, err));
+        CHECK(inHits(hits, digestUuid));
+        // 图谱：摘要不成为节点
+        ah::KnowledgeGraph g;
+        CHECK(p.knowledgeGraphSnapshot(10, 3, g, err));
+        bool digestNode = false, regularNode = false;
+        for (const auto& n : g.nodes) {
+            digestNode |= n.uuid == digestUuid;
+            regularNode |= n.uuid == regular.uuid;
+        }
+        CHECK(!digestNode);
+        CHECK(regularNode);
+    }
+
+    // ---- 保留期与条数上限：在独立蜂巢里验证（不污染上面蜂巢的条数口径）----
+    {
+        fs::path tmp2 = fs::temp_directory_path() / ("miderhive_digest_keep_" + ah::randomHex(6));
+        fs::create_directories(tmp2);
+        const std::string db2 = (tmp2 / "platform.db").string();
+        {
+            ah::Platform p2(tmp2.string());
+            CHECK(p2.bootstrap(err));
+            auto seed2 = [&](const std::string& title, bool outdated) {
+                ah::KnowledgeEntry e;
+                CHECK(p2.knowledgeCreate("user", title, "旧摘要：历史活动已归档。", {ah::kDigestTag},
+                                         "蜂巢摘要", {}, "", e, err));
+                if (outdated) {
+                    ah::Database raw;
+                    CHECK(raw.open(db2, err));
+                    CHECK(raw.query(
+                        "UPDATE knowledge_entries SET created_at=? WHERE uuid=?",
+                        [&](ah::Stmt& st) {
+                            st.bind(1, std::string("2020-01-01T00:00:00Z"));
+                            st.bind(2, e.uuid);
+                        },
+                        nullptr, err));
+                    raw.close();
+                }
+            };
+            auto rows2 = [&]() {
+                return countRows(db2,
+                                 "SELECT COUNT(*) FROM knowledge_entries WHERE is_latest=1 AND "
+                                 "tags_json LIKE '%\"digest\"%'");
+            };
+            // 天数闸：两条过时效 + 一条新鲜 → 维护清掉 2 条，留下新鲜的那条
+            seed2("旧摘要 甲", true);
+            seed2("旧摘要 乙", true);
+            seed2("新摘要 丙", false);
+            CHECK_EQ(rows2(), static_cast<int64_t>(3));
+            {
+                std::string mstats;
+                CHECK(p2.maintenanceRun("zcode", mstats, err));
+                CHECK(nlohmann::json::parse(mstats)["deleted_digests"] == 2);
+                CHECK_EQ(rows2(), static_cast<int64_t>(1));
+            }
+            // 条数闸：补 205 条新鲜 → 206 > 200 → 最旧的 6 条被清（不依赖过期时间）
+            for (int i = 0; i < 205; ++i)
+                seed2("填充摘要 " + std::to_string(i), false);
+            CHECK_EQ(rows2(), static_cast<int64_t>(206));
+            {
+                std::string mstats;
+                CHECK(p2.maintenanceRun("zcode", mstats, err));
+                CHECK(nlohmann::json::parse(mstats)["deleted_digests"] == 6);
+                CHECK_EQ(rows2(), static_cast<int64_t>(200));
+            }
+            // 审计留痕：两次维护各一条 digest.prune
+            {
+                std::vector<ah::AuditRecord> rows;
+                CHECK(p2.auditList("", "digest.prune", "", 100, rows, err));
+                CHECK_EQ(rows.size(), std::size_t{2});
+            }
+        }
+        fs::remove_all(tmp2);
     }
 
     // ---- 水位推进：跨秒后再跑一轮 → 无新料 → no activity skip ----

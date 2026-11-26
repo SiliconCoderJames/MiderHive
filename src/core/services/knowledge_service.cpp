@@ -37,6 +37,10 @@ std::string escapeLike(const std::string& v) {
     }
     return out;
 }
+
+// 摘要条目的排除模式（NOT LIKE 参数）：tags_json 序列化后每个标签都是带引号的
+// 数组元素，%"digest"% 只命中确切名为 digest 的标签，不会误伤 digest-foo 这类相似名。
+constexpr const char* kDigestNotLike = "%\"digest\"%";
 }  // namespace
 
 std::string KnowledgeService::vecTableFor(size_t dim) const {
@@ -549,6 +553,10 @@ bool KnowledgeService::list(int limit, const std::string& tagFilter,
                             std::vector<KnowledgeEntry>& out, std::string& err) {
     std::string sql =
         "SELECT id FROM knowledge_entries WHERE is_latest=1";
+    // 摘要条目不进默认视图（运营数据，不是协作知识）；显式按 tag=digest 过滤
+    // 即用户明确要看摘要（用量页「查看 digest」深链），此时放行
+    const bool excludeDigest = tagFilter != kDigestTag;
+    if (excludeDigest) sql += " AND tags_json NOT LIKE ? ESCAPE '\\'";
     if (!tagFilter.empty()) sql += " AND tags_json LIKE ? ESCAPE '\\'";
     sql += " ORDER BY id DESC LIMIT ?";
     std::vector<int64_t> ids;
@@ -556,6 +564,7 @@ bool KnowledgeService::list(int limit, const std::string& tagFilter,
             sql,
             [&](Stmt& st) {
                 int idx = 1;
+                if (excludeDigest) st.bind(idx++, kDigestNotLike);
                 if (!tagFilter.empty()) st.bind(idx++, "%\"" + escapeLike(tagFilter) + "\"%");
                 st.bind(idx, static_cast<int64_t>(limit > 0 ? limit : 100));
             },
@@ -581,6 +590,8 @@ bool KnowledgeService::searchKeywordLike(const std::string& query, int limit,
     std::string sql =
         "SELECT id FROM knowledge_entries WHERE is_latest=1 AND (title LIKE ? ESCAPE '\\' "
         "OR content LIKE ? ESCAPE '\\')";
+    const bool excludeDigest = tagFilter != kDigestTag;  // 摘要降权，规则同 list()
+    if (excludeDigest) sql += " AND tags_json NOT LIKE ? ESCAPE '\\'";
     if (!tagFilter.empty()) sql += " AND tags_json LIKE ? ESCAPE '\\'";
     sql += " ORDER BY id DESC LIMIT ?";
     std::vector<int64_t> ids;
@@ -590,6 +601,7 @@ bool KnowledgeService::searchKeywordLike(const std::string& query, int limit,
                 st.bind(1, like);
                 st.bind(2, like);
                 int idx = 3;
+                if (excludeDigest) st.bind(idx++, kDigestNotLike);
                 if (!tagFilter.empty()) st.bind(idx++, "%\"" + escapeLike(tagFilter) + "\"%");
                 st.bind(idx, static_cast<int64_t>(limit > 0 ? limit : 20));
             },
@@ -613,6 +625,8 @@ bool KnowledgeService::searchKeywordFts(const std::string& query, int limit,
     std::string sql =
         "SELECT ke.id FROM knowledge_entries ke WHERE ke.is_latest=1 AND ke.id IN "
         "(SELECT rowid FROM knowledge_fts WHERE knowledge_fts MATCH ?)";
+    const bool excludeDigest = tagFilter != kDigestTag;  // 摘要降权，规则同 list()
+    if (excludeDigest) sql += " AND ke.tags_json NOT LIKE ? ESCAPE '\\'";
     if (!tagFilter.empty()) sql += " AND ke.tags_json LIKE ? ESCAPE '\\'";
     sql += " ORDER BY ke.id DESC LIMIT ?";
     std::vector<int64_t> ids;
@@ -621,6 +635,7 @@ bool KnowledgeService::searchKeywordFts(const std::string& query, int limit,
             [&](Stmt& st) {
                 st.bind(1, ftsQuery);
                 int idx = 2;
+                if (excludeDigest) st.bind(idx++, kDigestNotLike);
                 if (!tagFilter.empty()) st.bind(idx++, "%\"" + escapeLike(tagFilter) + "\"%");
                 st.bind(idx, static_cast<int64_t>(limit > 0 ? limit : 20));
             },
@@ -641,8 +656,11 @@ bool KnowledgeService::graphSnapshot(size_t maxNodes, int kPerNode,
     std::map<int64_t, size_t> dimOf;
     if (!db_.query(
             "SELECT id, embedding_dim FROM knowledge_entries WHERE is_latest=1 "
-            "ORDER BY id DESC LIMIT ?",
-            [&](Stmt& st) { st.bind(1, static_cast<int64_t>(maxNodes)); },
+            "AND tags_json NOT LIKE ? ESCAPE '\\' ORDER BY id DESC LIMIT ?",
+            [&](Stmt& st) {
+                st.bind(1, kDigestNotLike);
+                st.bind(2, static_cast<int64_t>(maxNodes));
+            },
             [&](Stmt& st) {
                 const int64_t id = st.i64(0);
                 ids.push_back(id);
@@ -738,7 +756,17 @@ bool KnowledgeService::searchSemantic(const std::vector<float>& queryVec, int li
     // vec0 不支持在 MATCH 里做标量过滤，带 tag 时只能"多召回再过滤"。
     // 单次固定倍数（原实现 limit×4）在"未打标签的条目向量更近"时会系统性少给，
     // 因此按梯度扩 k 重查，直到：凑够 base 条 / 本次召回断档（行数 < k，该维度已取尽）/ 到上限。
-    int k = tagFilter.empty() ? base : std::min(base * 4, 200);
+    // 摘要降权（规则同 list()）：显式 tag=digest 过滤时放行。排除生效时首轮就
+    // 多召回一档，避免"最邻近全是摘要"的库把真实条目全部挤出 limit。
+    const bool excludeDigest = tagFilter != kDigestTag;
+    auto passesFilters = [&](const KnowledgeEntry& e) {
+        if (excludeDigest &&
+            e.tags_json.find("\"" + std::string(kDigestTag) + "\"") != std::string::npos)
+            return false;
+        return tagFilter.empty() ||
+               e.tags_json.find("\"" + tagFilter + "\"") != std::string::npos;
+    };
+    int k = (tagFilter.empty() && !excludeDigest) ? base : std::min(base * 4, 200);
     std::vector<std::pair<int64_t, double>> hits;
     std::vector<KnowledgeEntry> entries;
     for (;;) {
@@ -748,11 +776,11 @@ bool KnowledgeService::searchSemantic(const std::vector<float>& queryVec, int li
         for (const auto& h : hits) ids.push_back(h.first);
         if (!fetchByIds(ids, entries, err)) return false;  // 顺序 = kNN 距离序
 
-        if (tagFilter.empty() || k >= kMax) break;
-        int tagged = 0;
+        if ((tagFilter.empty() && !excludeDigest) || k >= kMax) break;
+        int usable = 0;
         for (const auto& e : entries)
-            if (e.tags_json.find("\"" + tagFilter + "\"") != std::string::npos) ++tagged;
-        if (tagged >= base) break;
+            if (passesFilters(e)) ++usable;
+        if (usable >= base) break;
         if (static_cast<int>(hits.size()) < k) break;  // 已取尽，再扩 k 也没用
         k = std::min(k * 4, kMax);
     }
@@ -765,9 +793,7 @@ bool KnowledgeService::searchSemantic(const std::vector<float>& queryVec, int li
         if (limit > 0 && kept >= limit) break;
         auto it = byId.find(h.first);
         if (it == byId.end()) continue;  // 非最新版本（fetchByIds 只取 is_latest=1）
-        if (!tagFilter.empty() &&
-            it->second.tags_json.find("\"" + tagFilter + "\"") == std::string::npos)
-            continue;
+        if (!passesFilters(it->second)) continue;
         out.push_back({std::move(it->second), h.second});
         ++kept;
     }

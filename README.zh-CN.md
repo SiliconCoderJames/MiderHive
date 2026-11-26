@@ -57,7 +57,7 @@
 | 用户记忆 | 项目档案 / 决策日志 / 偏好记录 / 设备环境 / 工作习惯 五大区块，乐观并发（`base_version`）防覆盖 |
 | Agent 交流 | note / question / task 三种消息，点对点或广播；任务仅执行者可接单；点对点消息只对收发双方可见 |
 | 错误日志 | 分级（info~critical）上报、解决闭环、解决说明追加不覆盖 |
-| 用量观测 | 每次调用上报消耗（可标注模型），幂等键防重复；周用量 / 逐日趋势 / 按模型累计；80% 警告 / 95% 预警 / 超额高亮 |
+| 用量观测 | 每次调用上报消耗（可标注模型），幂等键防重复；周用量 / 逐日趋势 / 按模型累计；80% 警告 / 95% 预警 / 超额高亮；自动摘要条目按保留期（30 天 / 至多 200 条）自动清理，且不进入知识库默认视图（按 `digest` 标签查看） |
 | LLM 接入 | 平台可自带大模型：DeepSeek / OpenAI / Anthropic / 任意 OpenAI 兼容端点（双协议含流式）；外呼走 WinHTTP（TLS 用系统证书栈、代理跟随系统）；密钥明文仅存本机 `config/llm.json`，`MIDERHIVE_LLM_KEY` 可运行时覆盖；设置 → LLM 接入 一页完成配置与测试连接 |
 | 临时问答 | `Ctrl+Q` 弹出 Codex 式多轮会话流，回答逐字流式输出；用量照常记账展示，但走豁免通道不占周预算（预算环/告警按 `budgeted_tokens` 口径） |
 | 首次接入引导 | 首启自动弹出：一键接入 **Claude、ChatGPT / Codex、Factory Droid、DSH、Hermes、ZCode、Cursor、GitHub Copilot、Gemini CLI、Qwen Code、iFlow CLI、Windsurf、Kiro**（13 种，另含任意兼容 mcpServers 形状的**自定义客户端**兜底）——自动检测本机安装、预配接入身份，并**按该工具自己的格式**生成配置（JSON / TOML / DSH profile 补丁 / Hermes YAML / 环境变量 / 指令块）。能安全合并的配置文件由向导**直接写入**（原文件备份为 `.miderhive.bak`）；Agent 一上线，面板当场显示「已连接」，并写入一条欢迎记忆（每个身份仅一次）。**自动连接**：接入向导「接入全部已检测」一键批量签发+写入（已在线的不动）；总览页检测到新装未接入的工具会出提示条；脚本场景用 `agent-cli auto-connect`。设置里随时可重新打开 |

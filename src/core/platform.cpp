@@ -1765,6 +1765,12 @@ namespace {
 // 单轮摘要的输出上限：既限单次成本，也是预算余量闸里"本轮最坏开销"的输出部分
 constexpr int kDigestMaxTokens = 1024;
 
+// 摘要保留期双闸：超过 30 天，或全部摘要超出最新 200 条时，最旧的先走。
+// 摘要的价值随时效快速衰减；天数清理低频使用者的存量，条数兜底高频场景。
+// 触发点：每轮摘要写库后（digestRunOnce）与维护任务（maintenanceRun）。
+constexpr int kDigestKeepDays = 30;
+constexpr int64_t kDigestKeepMax = 200;
+
 // 暂停态的统一说明：拒绝运行时原样返回；刚跨过失败阈值时接在失败原因后面。
 std::string digestSuspendedNote() {
     return "Digest runs are suspended until MiderHive restarts or the digest/LLM settings are "
@@ -1788,6 +1794,57 @@ std::string isoAdvanceOneSec(const std::string& iso) {
     return buf;
 }
 }  // namespace
+
+// 摘要保留期清理（须持 mutex_）。先按"过时效 OR 挤出条数上限"圈定要删的 uuid，
+// 再在一个事务里逐条删向量与正文，审计与删除同事务——删了却查不到谁删的等于
+// 静默失败（knowledge.remove 同纪律）。
+bool Platform::digestPruneLocked(const std::string& actor, int64_t& deleted, std::string& err) {
+    deleted = 0;
+    const std::string like = "%\"" + std::string(kDigestTag) + "\"%";
+    std::vector<std::string> uuids;
+    if (!db_.query(
+            "SELECT DISTINCT uuid FROM knowledge_entries WHERE is_latest=1 "
+            "AND tags_json LIKE ? ESCAPE '\\' "
+            "AND (created_at < ? OR id <= (SELECT COALESCE(MAX(id),0) FROM knowledge_entries "
+            "WHERE is_latest=1 AND tags_json LIKE ? ESCAPE '\\') - ?)",
+            [&](Stmt& st) {
+                st.bind(1, like);
+                st.bind(2, isoDaysAgo(kDigestKeepDays));
+                st.bind(3, like);
+                st.bind(4, kDigestKeepMax);
+            },
+            [&](Stmt& st) { uuids.push_back(st.text(0)); }, err))
+        return false;
+    if (uuids.empty()) return true;
+    if (!db_.beginImmediate(err)) return false;
+    for (const auto& uuid : uuids) {
+        // 向量与正文两步各自接住返回值：任一步失败即整体回滚（不留孤儿向量，
+        // 也不留"删一半"的半清理状态；audit storage-4 的教训）
+        if (!knowledge_.deleteVecsForUuid(uuid, err)) {
+            db_.rollback();
+            return false;
+        }
+        if (!db_.query("DELETE FROM knowledge_entries WHERE uuid=?",
+                       [&](Stmt& st) { st.bind(1, uuid); }, nullptr, err)) {
+            db_.rollback();
+            return false;
+        }
+    }
+    deleted = static_cast<int64_t>(uuids.size());
+    std::string auditErr;
+    AUDIT_OR_FAIL(audit_.log(actor, "digest.prune", std::string(),
+                             nlohmann::json{{"deleted", deleted},
+                                            {"keep_days", kDigestKeepDays},
+                                            {"keep_max", kDigestKeepMax}}
+                                 .dump(),
+                             auditErr),
+                  auditErr);
+    if (!db_.commit(err)) {
+        db_.rollback();
+        return false;
+    }
+    return true;
+}
 
 bool Platform::digestRunOnce(const std::string& actor, std::string& statsJson, std::string& err,
                              std::function<void()>* cancelOut) {
@@ -2029,9 +2086,10 @@ bool Platform::digestRunOnce(const std::string& actor, std::string& statsJson, s
                                          "", "", dup, recErr, kUsageSourceLlmDigest);
     KnowledgeEntry entry;
     std::string kerr;
-    // 摘要以固定 tag 归档，「查看 digest」的深链靠它过滤
+    // 摘要以固定 tag 归档：「查看 digest」的深链靠它过滤；默认视图按它降权
+    // （KnowledgeService），保留期清理按它圈定范围（digestPruneLocked）
     const bool written =
-        knowledgeCreate("user", "蜂巢摘要 " + nowIso().substr(0, 16), reply.text, {"digest"},
+        knowledgeCreate("user", "蜂巢摘要 " + nowIso().substr(0, 16), reply.text, {kDigestTag},
                         "蜂巢摘要", {}, "", entry, kerr);
     // 水位只在摘要真正落库后推进：写不进去还推进，这批活动就永远没有摘要
     bool watermarkAdvanced = false;
@@ -2065,6 +2123,12 @@ bool Platform::digestRunOnce(const std::string& actor, std::string& statsJson, s
                           truncateForAudit(kerr);
         }
     }
+    // 保留期清理：新摘要落库即顺带清走过时效的旧摘要。失败不改变"摘要已生成
+    // 并保存"的结果（与记账/状态写入同一警告纪律），但要让人看见。
+    int64_t digestPruned = 0;
+    bool pruneOk = true;
+    std::string pruneErr;
+    if (written && watermarkAdvanced) pruneOk = digestPruneLocked(actor, digestPruned, pruneErr);
     statsJson =
         nlohmann::json{{"generated", written},
                        {"tokens_in", reply.tokensIn},
@@ -2073,6 +2137,7 @@ bool Platform::digestRunOnce(const std::string& actor, std::string& statsJson, s
                        {"activity_truncated", truncated},
                        {"accounted", accounted},
                        {"watermark_advanced", watermarkAdvanced},
+                       {"digest_pruned", digestPruned},
                        {"consecutive_failures", digestFailures_},
                        {"suspended", digestSuspended_},
                        {"knowledge_uuid", written ? entry.uuid : std::string()},
@@ -2100,6 +2165,9 @@ bool Platform::digestRunOnce(const std::string& actor, std::string& statsJson, s
     if (!statusRecorded)
         err += (err.empty() ? std::string() : "; ") +
                "the run status could not be recorded: " + serr;
+    if (!pruneOk)
+        err += (err.empty() ? std::string() : "; ") +
+               "old digest entries could not be pruned: " + pruneErr;
     return true;
 }
 
@@ -2140,14 +2208,21 @@ bool Platform::maintenanceRun(const std::string& actor, std::string& statsJson, 
             [&](Stmt& st) { st.bind(1, isoDaysAgo(30)); }, deletedErrors))
         return false;
 
+    // 摘要保留期兜底：即使自动摘要已停用，历史存量也能在下次维护时走完清理。
+    // 删除与审计同事务（digestPruneLocked），失败即整体失败——与上方两条清理
+    // 同一纪律：不能"清了一半"还不让调用方知道。
+    int64_t deletedDigests = 0;
+    if (!digestPruneLocked(actor, deletedDigests, err)) return false;
+
     bool vacuumed = false;
-    if (deletedAudit > 0 || deletedErrors > 0) {
+    if (deletedAudit > 0 || deletedErrors > 0 || deletedDigests > 0) {
         vacuumed = db_.execScript("VACUUM;", err);
     }
     statsJson = nlohmann::json{{"deleted_audit", deletedAudit},
                                {"deleted_errors", deletedErrors},
+                               {"deleted_digests", deletedDigests},
                                {"vacuumed", vacuumed}}.dump();
-    if (deletedAudit > 0 || deletedErrors > 0) {
+    if (deletedAudit > 0 || deletedErrors > 0 || deletedDigests > 0) {
         // IGNORE: 维护自身的留痕失败不改判定——清理已经完成且统计已如实返回；
         // 这里返回 false 会让调用方以为"没清掉"，而事实上已经清掉了。
         std::string maintAuditErr;
