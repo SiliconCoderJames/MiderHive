@@ -1228,7 +1228,11 @@ static void test_integrations_generate() {
     // cliCommand 的名字/密钥加引号：& 等 cmd.exe 元字符不能变成命令分隔符
     const std::string cc =
         cliCommand("claude-code", winExe, "R&D", "k1");
+#ifdef _WIN32
     CHECK(cc.find("-e MIDERHIVE_AGENT_NAME=\"R&D\"") != std::string::npos);
+#else
+    CHECK(cc.find("-e MIDERHIVE_AGENT_NAME='R&D'") != std::string::npos);
+#endif
     // DSH：密钥必须落在 env 块（DSH 会清洗子进程环境中的 *KEY*/*TOKEN*）
     const std::string dsh = generateConfig("dsh", winExe, "d1", "k1");
     CHECK(dsh.find("- insert:") != std::string::npos);
