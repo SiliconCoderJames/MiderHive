@@ -23,9 +23,13 @@ for _stream in (sys.stdout, sys.stderr):
         _stream.reconfigure(encoding="utf-8", errors="replace")
 
 PORT = sys.argv[1] if len(sys.argv) > 1 else "19090"
-EXE = sys.argv[2] if len(sys.argv) > 2 else os.path.join(
-    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-    "build", "src", "cli", "Release", "miderhive-mcp.exe")
+_REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if len(sys.argv) > 2:
+    EXE = sys.argv[2]
+elif os.name == "nt":
+    EXE = os.path.join(_REPO, "build", "src", "cli", "Release", "miderhive-mcp.exe")
+else:
+    EXE = os.path.join(_REPO, "build", "linux-release", "src", "cli", "miderhive-mcp")
 AGENT = sys.argv[3] if len(sys.argv) > 3 else "zcode"
 KEY = sys.argv[4] if len(sys.argv) > 4 else ""
 # 主密钥从环境继承（CI 与本地跑 feasibility/mcp 检查时都会设）
@@ -112,7 +116,7 @@ class McpClient:
 
 def main():
     if not os.path.exists(EXE):
-        print("miderhive-mcp.exe 不存在: %s" % EXE)
+        print("miderhive-mcp 不存在: %s" % EXE)
         return 2
     if not KEY:
         print("缺少 agent 密钥参数（用法: mcp_check.py [port] [exe] [agent] [key]）")

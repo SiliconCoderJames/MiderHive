@@ -4,7 +4,7 @@
    软选中（半透明强调色）、明确的焦点环与悬停/按压反馈、统一圆角与字阶。 */
 
 * {
-    font-family: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", sans-serif;
+    font-family: "@sans@";
     font-size: 13px;
     color: @text@;
     selection-background-color: @accent@;

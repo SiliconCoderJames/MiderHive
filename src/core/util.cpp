@@ -251,6 +251,30 @@ bool rsaVerifySha256Pkcs1(const std::string& modulusHex, const std::string& expo
 #endif
 }
 
+bool setPrivateFilePermissions(const std::string& path) {
+#ifdef _WIN32
+    (void)path;
+    return true;
+#else
+    std::error_code ec;
+    std::filesystem::permissions(
+        fsPath(path),
+        std::filesystem::perms::owner_read | std::filesystem::perms::owner_write, ec);
+    return !ec;
+#endif
+}
+
+bool setPrivateDirPermissions(const std::string& path) {
+#ifdef _WIN32
+    (void)path;
+    return true;
+#else
+    std::error_code ec;
+    std::filesystem::permissions(fsPath(path), std::filesystem::perms::owner_all, ec);
+    return !ec;
+#endif
+}
+
 std::string uuid4() {
     std::string h = randomHex(16);
     h[12] = '4';

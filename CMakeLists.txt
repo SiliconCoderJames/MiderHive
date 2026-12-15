@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(MiderHive VERSION 1.6.2 LANGUAGES C CXX)
+project(MiderHive VERSION 1.7.0 LANGUAGES C CXX)
 
 # ---- 版本号：默认取 project(VERSION)，发布流水线用 -DMIDERHIVE_VERSION=v1.2.3 覆盖 ----
 # 缓存陷阱：set(... CACHE) 在重配置时不会覆盖既有缓存值——project(VERSION) 升级后，
@@ -48,6 +48,12 @@ message(STATUS "MiderHive version: ${MIDERHIVE_VERSION} (installer: ${MIDERHIVE_
 # 资源管理器"产品版本"列与部署/遥测工具同样读不到。版本号仍以 version.h 为单一来源，
 # 这里只是把同一个值写进 PE 资源，避免又出现"三处版本各说各话"。
 function(miderhive_add_version_resource target internal_name file_desc original_name)
+    # VERSIONINFO 是 PE 资源，只存在于 Windows。非 Windows 下 configure_file 仍会生成
+    # .rc，但 CMake 不知道如何编译它（"No rule to make target"），整个配置都会失败。
+    # 这里保持函数签名不变，让 CLI/GUI 的调用点无需平台判断；非 Windows 直接空操作。
+    if(NOT WIN32)
+        return()
+    endif()
     set(MIDERHIVE_INTERNAL_NAME "${internal_name}")
     set(MIDERHIVE_FILE_DESC "${file_desc}")
     set(MIDERHIVE_ORIGINAL_NAME "${original_name}")
@@ -185,6 +191,14 @@ endif()
 # cpp-httplib 在非 Windows 平台依赖 pthreads
 find_package(Threads REQUIRED)
 target_link_libraries(httplib_hdr INTERFACE Threads::Threads)
+
+# Linux 的 LLM 外呼走 cpp-httplib + OpenSSL（Windows 继续用 WinHTTP 的系统证书栈/代理）。
+# 只在 Linux 要求 OpenSSL：macOS 目前仍是 stub，不额外增加 Homebrew 依赖。
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    find_package(OpenSSL REQUIRED)
+    target_compile_definitions(httplib_hdr INTERFACE CPPHTTPLIB_OPENSSL_SUPPORT)
+    target_link_libraries(httplib_hdr INTERFACE OpenSSL::SSL OpenSSL::Crypto)
+endif()
 
 add_subdirectory(src/core)
 

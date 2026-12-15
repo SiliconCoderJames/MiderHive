@@ -28,8 +28,16 @@ for _stream in (sys.stdout, sys.stderr):
         _stream.reconfigure(encoding="utf-8", errors="replace")
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DEFAULT_CLI = os.path.join(REPO, "build", "full", "src", "cli", "Release", "agent-cli.exe")
-DEFAULT_PLATFORMD = os.path.join(REPO, "build", "full", "src", "cli", "Release", "platformd.exe")
+DEFAULT_CLI = (
+    os.path.join(REPO, "build", "full", "src", "cli", "Release", "agent-cli.exe")
+    if os.name == "nt"
+    else os.path.join(REPO, "build", "linux-release", "src", "cli", "agent-cli")
+)
+DEFAULT_PLATFORMD = (
+    os.path.join(REPO, "build", "full", "src", "cli", "Release", "platformd.exe")
+    if os.name == "nt"
+    else os.path.join(REPO, "build", "linux-release", "src", "cli", "platformd")
+)
 DIM = 128  # 刻意不等于内置 384：证明走的是自带向量路径
 RESULTS = []
 

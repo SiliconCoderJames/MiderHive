@@ -234,3 +234,19 @@ A→B **19.1x**；A→C（同步等级不变，只做组提交）**20.3x**。
 | 速率限制 | 仅本机可达 + 1 MiB 请求上限 + 密钥 256 位随机，威胁模型内不需要 |
 | 写入吞吐受每次提交 fsync 限制（单线程 ~167 req/s，纯写不随线程扩展） | 无锁裸 SQLite 同形态上限仅 636 txn/s，锁细化改不了这一点（见上文测量）；放宽 `synchronous` 会牺牲崩溃持久性，不做默认。预期负载是个位数 req/s，余量两个数量级。组提交登记为后续立项候选 |
 | 全局互斥锁 | 经测量**不是**瓶颈：混合负载 4 线程 3.10x、纯读 4 线程 9.47x、0 错误。该缺陷结案，不再作为待修项 |
+
+---
+
+# Linux 1.7.0-rc1 补充
+
+- **传输层**：Linux 的 LLM 外呼改用 cpp-httplib + OpenSSL。TLS 走 OpenSSL 默认信任库，
+  私有 CA 用 `MIDERHIVE_CA_BUNDLE` 覆盖；代理读 `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY`
+  与 `NO_PROXY`（不支持 PAC，Windows 仍走 WinHTTP 的系统代理/PAC）。
+- **权限**：POSIX 下 `~/.miderhive`、`config/`、`backup/` 为 `0700`；`master.key`、
+  `agents.json`、`llm.json`、MCP 配置与备份文件为 `0600`。Windows 保持 ACL 继承。
+- **更新**：Linux 1.7.0-rc1 不提供应用内自动更新；只提供 Releases 手动下载与
+  `SHA256SUMS-linux.txt`。Windows 的 RSA-2048 清单验签链路不变。
+- **打包**：AppImage / tar.gz 内嵌 Qt 运行库；`.deb` 安装到 `/opt/miderhive` 并提供
+  `/usr/bin` wrapper。二进制未代码签名；AppImage 首次运行可能被桌面环境提示。
+- **验证范围**：Ubuntu 22.04（构建/全量测试）与 24.04（AppImage 冒烟）；其他发行版、
+  arm64 与 Wayland-only 会话未验证。

@@ -207,6 +207,14 @@ bool Platform::bootstrap(std::string& err) {
     ec.clear();
     fs::create_directories(fsPath(home_dir_ + "/backup"), ec);
     if (ec) { err = "cannot create home dir: " + ec.message(); return false; }
+    // Linux 默认 umask 022 会把目录建成 0755；数据目录里有明文 API Key 与
+    // 完整协作库，必须收紧到 0700。Windows 的 ACL 继承模型不同，调用是 no-op。
+    if (!setPrivateDirPermissions(home_dir_) ||
+        !setPrivateDirPermissions(home_dir_ + "/config") ||
+        !setPrivateDirPermissions(home_dir_ + "/backup")) {
+        err = "cannot restrict data directory permissions: " + home_dir_;
+        return false;
+    }
 
     // 路径全程保持 UTF-8 字符串拼接，绝不经 fs::path::string() 往返——那会按
     // ANSI 代码页转宽→窄，中文目录名错位（fs 侧消费用 fsPath，sqlite 侧直接
@@ -269,6 +277,11 @@ bool Platform::bootstrap(std::string& err) {
             if (!out) {
                 err = "cannot write master key file: " + keyPath +
                       " (disk full, permissions, or antivirus lock?)";
+                return false;
+            }
+            // 主密钥文件必须 0600：Linux 默认 0644 等于同机任何用户都能注册管理者。
+            if (!setPrivateFilePermissions(keyPath)) {
+                err = "cannot restrict master key permissions: " + keyPath;
                 return false;
             }
         }
@@ -392,6 +405,11 @@ bool Platform::persistAgentKey(const std::string& name, const std::string& apiKe
         fs::remove(fsPath(path), ec2);
         fs::rename(tmp, path, ec);
         if (ec) { err = "cannot replace " + path + ": " + ec.message(); return false; }
+    }
+    // agents.json 里是所有 Agent 的明文密钥，POSIX 下必须 0600。
+    if (!setPrivateFilePermissions(path)) {
+        err = "cannot restrict agent key file permissions: " + path;
+        return false;
     }
     return true;
 }
@@ -1566,6 +1584,11 @@ bool Platform::llmConfigSet(const std::string& actor, const ah::llm::LlmConfig& 
         fs::rename(fsPath(tmp), fsPath(path), ec);
         if (ec) { err = "cannot replace " + path + ": " + ec.message(); return false; }
     }
+    // llm.json 里是 LLM API Key 明文，POSIX 下必须 0600。
+    if (!setPrivateFilePermissions(path)) {
+        err = "cannot restrict LLM key file permissions: " + path;
+        return false;
+    }
     // 审计留痕，detail 绝不含密钥（base_url 过脱敏：剥 userinfo/query + 限长）
     std::string aerr;
     auditStep(actor, "llm.config_set", cfg.providerId,
@@ -2310,6 +2333,12 @@ bool Platform::backupCreate(std::string& outPath, std::string& err) {
         if (ch == '\'') escaped += '\'';
     }
     if (!db_.execScript("VACUUM INTO '" + escaped + "';", err)) return false;
+    // 备份含完整协作数据，POSIX 下必须 0600；chmod 失败时如实返回失败，
+    // 不能让用户以为备份是私密的（文件已经落盘，可自行检查）。
+    if (!setPrivateFilePermissions(outPath)) {
+        err = "cannot restrict backup file permissions: " + outPath;
+        return false;
+    }
     // IGNORE: 元操作留痕——备份**文件已经落盘**，此时审计失败再返回 false 会让调用方
     // 以为"没备份成功"（实际有），反而诱导重复备份；失败原因保留在局部变量里。
     // 备份文件本身在 backup/ 目录可自证，不依赖审计行。

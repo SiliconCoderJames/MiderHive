@@ -38,7 +38,11 @@ for _stream in (sys.stdout, sys.stderr):
         _stream.reconfigure(encoding="utf-8", errors="replace")
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DEFAULT_CLI = os.path.join(REPO, "build", "full", "src", "cli", "Release", "agent-cli.exe")
+DEFAULT_CLI = (
+    os.path.join(REPO, "build", "full", "src", "cli", "Release", "agent-cli.exe")
+    if os.name == "nt"
+    else os.path.join(REPO, "build", "linux-release", "src", "cli", "agent-cli")
+)
 
 RESULTS = []
 WORK_DIRS = []  # 运行结束统一清理
@@ -70,7 +74,11 @@ def read(path):
         return f.read()
 
 
-EXE = "C:\\Program Files\\MiderHive\\miderhive-mcp.exe"
+EXE = (
+    "C:\\Program Files\\MiderHive\\miderhive-mcp.exe"
+    if os.name == "nt"
+    else "/opt/miderhive/usr/bin/miderhive-mcp"
+)
 
 # ---------------- Hermes（upsertYamlMapEntry）----------------
 

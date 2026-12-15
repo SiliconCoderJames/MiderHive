@@ -17,7 +17,7 @@
 ![C++20](https://img.shields.io/badge/C%2B%2B-20-f59e0b.svg)
 ![Qt6](https://img.shields.io/badge/Qt-6-22c55e.svg)
 ![Local](https://img.shields.io/badge/数据-不出本机-ef4444.svg)
-![Platform](https://img.shields.io/badge/平台-Windows%20已验证%20%7C%20Linux%2FmacOS%20待验证-9ca3af.svg)
+![Platform](https://img.shields.io/badge/平台-Windows%20%7C%20Linux%20已验证%20%7C%20macOS%20待验证-9ca3af.svg)
 
 **[English](README.md) | 简体中文**
 
@@ -112,7 +112,29 @@
 - 产物**未代码签名**，首次运行可能出现 SmartScreen"未知发布者"提示；介意可先用便携版试跑。
 - 安装目录 `licenses/` 内含第三方组件许可（Qt 为 LGPLv3）。
 
+### 安装（Linux x86_64）
+
+到 [Releases](https://github.com/SiliconCoderJames/MiderHive/releases) 下载 Linux 产物（1.7.0-rc1 起）：
+
+| 产物 | 说明 |
+|---|---|
+| `MiderHive-<版本>-x86_64.AppImage` | 双击即用；需要 `libfuse2`（Ubuntu：`sudo apt install libfuse2`） |
+| `MiderHive-<版本>-linux-x86_64.tar.gz` | 便携目录，解压后运行 `./AppRun`（或 `./usr/bin/miderhive`） |
+| `miderhive_<版本>_amd64.deb` | `sudo apt install ./miderhive_<版本>_amd64.deb`；装到 `/opt/miderhive`，并提供 `/usr/bin/miderhive` 等四个命令 |
+| `SHA256SUMS-linux.txt` | `sha256sum -c SHA256SUMS-linux.txt` 校验 |
+
+- Qt 运行库随包分发，不需要系统 Qt；AppImage/tar.gz 可直接运行。
+- 数据在 `~/.miderhive`，**卸载不会删除**；Linux 上密钥/配置文件为 `0600`，数据目录为 `0700`。
+- Linux 版**没有应用内自动更新**（1.7.0-rc1）：请到 Releases 手动下载，并用 `SHA256SUMS-linux.txt` 校验。
+- 二进制未代码签名；AppImage 首次运行可能被桌面环境提示。
+- LLM 外呼在 Linux 上使用 OpenSSL；私有 CA 可设 `MIDERHIVE_CA_BUNDLE`，代理读
+  `HTTPS_PROXY` / `HTTP_PROXY` / `NO_PROXY`。
+- 界面为中文/英文；系统缺少 CJK 字体时安装 `fonts-noto-cjk`（Ubuntu：`sudo apt install fonts-noto-cjk`）。
+
 ### 自动更新
+
+> Linux 1.7.0-rc1 暂不提供应用内自动更新；本节仅适用于 Windows。Linux 请到 Releases
+> 手动下载，并用 `SHA256SUMS-linux.txt` 校验。
 
 工作台默认**每天自动检查一次**更新（设置 → 更新 可关闭），发现新版本时提示；确认后自动下载、
 **校验 SHA256**（不匹配则删除并报错）、剥离"网络来源标记"后静默升级并重启。
@@ -371,8 +393,21 @@ cmake --build build --config Release
   SQLite amalgamation 走 sqlite.org 直链下载（脚本未预取），离线环境可自行放入 `vendor/`。
 - 出安装包：`powershell -ExecutionPolicy Bypass -File scripts\package.ps1 -Version 1.2.0`
   （详见 [release/README.md](release/README.md)）。推 `v*` 标签会触发 CI 自动出包并发布 Release。
-- Linux/macOS：工程是标准 CMake 布局，但**官方仅在 Windows 上做过完整验证**（CI 同）；
-  GUI 目标目前带 Windows 专属声明，跨平台构建需要相应调整，欢迎提 Issue 与补丁。
+- Linux：1.7.0-rc1 起官方验证 **Ubuntu 22.04（构建）/ 24.04（冒烟）**；标准 CMake + Qt 6.8，
+  LLM 外呼走 OpenSSL，打包为 AppImage / tar.gz / .deb。其他发行版与 arm64 暂未验证。
+
+```bash
+# Linux 构建（Qt 6.8 通过 aqt/install-qt-action 或发行版包提供）
+cmake -S . -B build/linux-release -G Ninja -DCMAKE_BUILD_TYPE=Release \
+      -DBUILD_GUI=ON -DBUILD_CLI=ON -DBUILD_TESTS=ON \
+      -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR"
+cmake --build build/linux-release -j"$(nproc)"
+scripts/ci_local.sh build/linux-release          # 与 CI 相同的 post-build 检查
+scripts/fetch-linuxdeploy.sh --allow-unverified  # 预发布；生产请固定 SHA256
+scripts/package-linux.sh --version 1.7.0-rc1     # AppImage + tar.gz + .deb
+```
+
+- macOS：工程是标准 CMake 布局，但尚未验证/打包；欢迎提 Issue 与补丁。
 
 ## 项目结构
 
@@ -405,7 +440,8 @@ scripts/      package.ps1（出包）、gen-wix-files.ps1（WiX 清单）、depl
 - [ ] 代码签名（去掉 SmartScreen 提示，并把更新校验从"哈希"升级为"签名"）
 - [ ] 知识条目附件（代码片段高亮、截图）
 - [ ] 任务依赖与看板视图
-- [ ] Linux / macOS 打包（AppImage / dmg）
+- [x] Linux 打包（AppImage / tar.gz / .deb，Ubuntu 22.04/24.04）
+- [ ] macOS 打包（dmg）
 - [ ] Miderforge 官方适配：SKILL.md 一键注册为蜂巢技能、任务收尾自动沉淀共享知识库
 
 ## 姊妹项目：Miderforge（单体智能 × 蜂巢协作）

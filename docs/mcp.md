@@ -67,6 +67,13 @@ claude mcp add miderhive -e MIDERHIVE_AGENT_NAME=claude -e MIDERHIVE_AGENT_KEY=<
 > （已实测，与 `-e` / `--env` 无关）。要么用 cmd.exe，要么就让 claude.exe 直接收到参数
 > （例如在 PowerShell 里用参数数组 `& claude @args`）。走上面的 `.mcp.json` 则完全没有这个问题。
 
+> **Linux 路径**：Claude Code 用项目根 `.mcp.json`（Claude Desktop 不支持 Linux）；
+> Codex `~/.codex/config.toml`；Cursor `~/.cursor/mcp.json`；Gemini/Qwen/iFlow
+> `~/.gemini/settings.json`、`~/.qwen/settings.json`、`~/.iflow/settings.json`；
+> Hermes `~/.local/share/hermes/config.yaml`（已存在 `~/.config/hermes` 或 `~/.hermes`
+> 时优先用已有路径）。`miderhive-mcp` 在 AppImage/tar.gz 的 `usr/bin/`，在 .deb 的
+> `/opt/miderhive/usr/bin/`（同时有 `/usr/bin/miderhive-mcp` wrapper）。
+
 ### Claude Desktop / Cursor（JSON）
 
 Claude Desktop：`%APPDATA%\Claude\claude_desktop_config.json`；

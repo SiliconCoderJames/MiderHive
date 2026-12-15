@@ -37,17 +37,28 @@ QT_BIN_CANDIDATES = [
     r"C:\Qt\6.8.2\msvc2022_64\bin",
     r"C:\Qt\6.7.3\msvc2022_64\bin",
 ]
+if os.name != "nt":
+    QT_BIN_CANDIDATES = [
+        os.environ.get("QT_ROOT_DIR", "") + "/bin" if os.environ.get("QT_ROOT_DIR") else "",
+        "/usr/lib/qt6/bin",
+        "/usr/lib/x86_64-linux-gnu/qt6/bin",
+        "/usr/bin",
+    ]
 BUILD_CANDIDATES = [
+    os.path.join("build", "linux-release"),
     os.path.join("build", "e2e"),
     os.path.join("build"),
 ]
 
 
 def find_exe(build_dir: str) -> str:
-    for sub in ("src/gui/Release", "src\\gui\\Release", "Release", ""):
-        p = os.path.join(build_dir, sub, "gui_selftest.exe") if sub else os.path.join(build_dir, "gui_selftest.exe")
-        if os.path.isfile(p):
-            return p
+    # Ninja 单配置生成在 build/src/gui/；MSVC 多配置在 build/src/gui/Release/。
+    names = ("gui_selftest.exe", "gui_selftest")
+    for sub in ("src/gui", "src/gui/Release", "src\\gui\\Release", "Release", ""):
+        for name in names:
+            p = os.path.join(build_dir, sub, name) if sub else os.path.join(build_dir, name)
+            if os.path.isfile(p):
+                return p
     return ""
 
 
@@ -60,10 +71,6 @@ def free_port() -> int:
 
 
 def main() -> int:
-    if os.name != "nt":
-        print("SKIP: GUI 自测当前仅在 Windows 构建（Qt 工作台平台限制）")
-        return 0
-
     ap = argparse.ArgumentParser()
     ap.add_argument("--build", default="", help="CMake 构建目录（默认自动探测 build/e2e）")
     ap.add_argument("--keep", action="store_true", help="保留临时数据目录以便排查")
@@ -116,14 +123,15 @@ def main() -> int:
         # 最后再全盘找一次（用户自定义构建树）
         for base in (root,):
             for dirpath, _dirnames, filenames in os.walk(os.path.join(base, "build")):
-                if "gui_selftest.exe" in filenames:
-                    exe = os.path.join(dirpath, "gui_selftest.exe")
+                for name in ("gui_selftest.exe", "gui_selftest"):
+                    if name in filenames:
+                        exe = os.path.join(dirpath, name)
+                        break
+                if exe:
                     break
-            if exe:
-                break
     if not exe:
-        print("FAIL: 未找到 gui_selftest.exe —— 请先构建：")
-        print('  cmake --build build\\e2e --config Release --target gui_selftest')
+        print("FAIL: 未找到 gui_selftest —— 请先构建：")
+        print('  cmake --build build/linux-release --target gui_selftest')
         return 1
     print(f"[runner] exe = {exe}")
 
@@ -139,16 +147,46 @@ def main() -> int:
     # 字号、文本度量、换行与截断相关的行为都测不到真实情况（UI harness 首次加载字体
     # 后就暴露了空状态主按钮丢失等 5 处界面缺陷）。尊重外部已设的值。
     if "QT_QPA_FONTDIR" not in env:
-        fontdir = os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts")
+        if os.name == "nt":
+            fontdir = os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts")
+        else:
+            # Linux：优先 CJK，fc-match 不可用时退到 /usr/share/fonts 递归扫描。
+            fontdir = ""
+            for family in ("Noto Sans CJK SC", "Source Han Sans SC",
+                           "WenQuanYi Micro Hei", "sans-serif"):
+                try:
+                    out = subprocess.check_output(
+                        ["fc-match", "-f", "%{file}", family], timeout=2
+                    ).decode("utf-8", "replace").strip()
+                except Exception:
+                    out = ""
+                if out and os.path.isfile(out):
+                    fontdir = os.path.dirname(out)
+                    break
+            if not fontdir:
+                for dirpath, _dirnames, filenames in os.walk("/usr/share/fonts"):
+                    if any(f.lower().endswith((".ttf", ".otf", ".ttc")) for f in filenames):
+                        fontdir = dirpath
+                        break
         if os.path.isdir(fontdir):
             env["QT_QPA_FONTDIR"] = fontdir
         else:
             print(f"[runner] 警告: 找不到系统字体目录 {fontdir}，离屏下文字将是空方块")
     for qt in QT_BIN_CANDIDATES:
-        if os.path.isdir(qt):
+        if qt and os.path.isdir(qt):
             env["PATH"] = qt + os.pathsep + env.get("PATH", "")
             print(f"[runner] Qt bin 前置: {qt}")
             break
+    if os.name != "nt":
+        qt_root = os.environ.get("QT_ROOT_DIR", "")
+        if qt_root:
+            plugins = os.path.join(qt_root, "plugins", "platforms")
+            if os.path.isdir(plugins):
+                env["QT_QPA_PLATFORM_PLUGIN_PATH"] = plugins
+            env["QT_PLUGIN_PATH"] = os.path.join(qt_root, "plugins")
+            qt_lib = os.path.join(qt_root, "lib")
+            if os.path.isdir(qt_lib):
+                env["LD_LIBRARY_PATH"] = qt_lib + os.pathsep + env.get("LD_LIBRARY_PATH", "")
 
     print(f"[runner] MIDERHIVE_HOME = {home}")
     print(f"[runner] MIDERHIVE_PORT = {port}")

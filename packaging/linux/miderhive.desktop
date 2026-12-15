@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=MiderHive
+Comment=Local-first collaboration hub for AI agents
+Comment[zh_CN]=本地多 Agent 协作平台
+Exec=miderhive
+Icon=miderhive
+Terminal=false
+Categories=Development;Utility;
+StartupWMClass=MiderHive

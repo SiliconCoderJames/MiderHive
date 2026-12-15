@@ -2613,6 +2613,7 @@ static void test_like_wildcard_escaping() {
 // 两层覆盖：固定已知向量（一次性测试密钥签发，私钥已销毁；篡改任意一端必须
 // 失败）+ CNG 生成密钥对自签自验（确认与 .NET/openssl 签名口径互通）。
 static void test_rsa_verify() {
+#ifdef _WIN32
     // ---- a) 固定向量 ----
     const char* kMod =
         "856F1A21ADFB2982A09B7449850572B5BE5DA4C67668446A6F0D22F3B75658B1BBB7CDC41558417EF858A3F7E6AE4B3D871C"
@@ -2707,6 +2708,11 @@ static void test_rsa_verify() {
     if (hashAlg) BCryptCloseAlgorithmProvider(hashAlg, 0);
     if (key) BCryptDestroyKey(key);
     if (keyAlg) BCryptCloseAlgorithmProvider(keyAlg, 0);
+#endif
+#else
+    // Linux 1.7.0-rc1 不提供自动更新，更新清单验签原语只在 Windows 更新器里使用；
+    // 这里明确打印 skip，避免"测试没跑"被误读成"测试通过"。
+    std::printf("  [skip] rsa_verify: Windows-only updater primitive\n");
 #endif
 }
 
@@ -2856,6 +2862,73 @@ static void test_llm_transport() {
 
     svr.stop();
     t.join();
+}
+
+// Linux 的 LLM 传输层 TLS 闭环：自签名 127.0.0.1 证书 + MIDERHIVE_CA_BUNDLE。
+// 没有 CA 覆盖时 OpenSSL 会拒绝自签名证书（正确行为）；这里验证"企业代理/私有
+// CA 场景可以显式指定信任锚"，同时覆盖流式与错误体缓冲。
+static void test_llm_transport_tls() {
+#if defined(__linux__)
+    using namespace ah::llm;
+    const std::string cert = std::string(MIDERHIVE_SOURCE_DIR) + "/tests/certs/localhost.pem";
+    const std::string key = std::string(MIDERHIVE_SOURCE_DIR) + "/tests/certs/localhost-key.pem";
+    httplib::SSLServer svr(cert, key);
+    if (!svr.is_valid()) {
+        std::printf("  [skip] llm_transport_tls: SSLServer could not load the test cert\n");
+        return;
+    }
+    svr.Post("/echo", [&](const httplib::Request&, httplib::Response& res) {
+        res.set_content("hello-tls", "text/plain");
+    });
+    const int port = svr.bind_to_any_port("127.0.0.1");
+    CHECK(port > 0);
+    std::thread t([&] { svr.listen_after_bind(); });
+
+    setenv("MIDERHIVE_CA_BUNDLE", cert.c_str(), 1);
+    auto tr = makeDefaultTransport();
+    HttpRequest req;
+    req.url = "https://127.0.0.1:" + std::to_string(port) + "/echo";
+    req.headers = {{"Authorization", "Bearer test-dummy-key"}};
+    req.body = "{}";
+    std::string streamed;
+    HttpResponse res = tr->send(req, [&](const char* d, std::size_t n) {
+        streamed.append(d, n);
+        return true;
+    });
+    unsetenv("MIDERHIVE_CA_BUNDLE");
+
+    CHECK(res.err.empty());
+    CHECK(res.status == 200);
+    CHECK(res.body == "hello-tls");
+    CHECK(streamed == "hello-tls");
+
+    svr.stop();
+    t.join();
+#else
+    std::printf("  [skip] llm_transport_tls: Linux-only transport\n");
+#endif
+}
+
+// POSIX 私有权限：密钥/配置文件必须 0600（group/other 无任何位）。
+static void test_private_permissions() {
+#ifndef _WIN32
+    namespace fs = std::filesystem;
+    const fs::path tmp = fs::temp_directory_path() / ("MiderHive_perm_" + ah::randomHex(8));
+    fs::create_directories(tmp);
+    const fs::path f = tmp / "secret";
+    {
+        std::ofstream o(f, std::ios::binary);
+        o << "x";
+    }
+    CHECK(ah::setPrivateFilePermissions(f.string()));
+    const auto p = fs::status(f).permissions();
+    CHECK((p & fs::perms::owner_read) != fs::perms::none);
+    CHECK((p & fs::perms::owner_write) != fs::perms::none);
+    CHECK((p & (fs::perms::group_all | fs::perms::others_all)) == fs::perms::none);
+    fs::remove_all(tmp);
+#else
+    std::printf("  [skip] private_permissions: POSIX-only\n");
+#endif
 }
 
 // ---- 双协议客户端：本地 mock 验证请求形状/SSE 解析/usage 提取/错误人话化 ----
@@ -4070,6 +4143,15 @@ static void test_llm_platform() {
         CHECK_EQ(seenCfg.apiKey, std::string("env-key-xyz"));
     }
     SetEnvironmentVariableW(L"MIDERHIVE_LLM_KEY", nullptr);
+#else
+    // POSIX 等价路径：同一份"env 覆盖、不落盘"契约必须在 Linux 上也成立。
+    setenv("MIDERHIVE_LLM_KEY", "env-key-xyz", 1);
+    {
+        auto client = p.llmAskOpen(openCfg, err);
+        CHECK(static_cast<bool>(client));
+        CHECK_EQ(seenCfg.apiKey, std::string("env-key-xyz"));
+    }
+    unsetenv("MIDERHIVE_LLM_KEY");
 #endif
 
     // ---- 损坏 llm.json：读如实失败、写拒绝覆盖 ----
@@ -4100,6 +4182,7 @@ int main() {
     run("sha256", test_sha256);
     run("utf8_truncate", test_utf8_truncate);
     run("rsa_verify", test_rsa_verify);
+    run("private_permissions", test_private_permissions);
     run("install_detection", test_install_detection);
     run("non_ascii_home", test_non_ascii_home);
     run("week_start", test_week_start);
@@ -4128,6 +4211,7 @@ int main() {
     run("failure_paths_report_errors", test_failure_paths_report_errors);
     run("backup_restore_failure_paths", test_backup_restore_failure_paths);
     run("llm_transport", test_llm_transport);
+    run("llm_transport_tls", test_llm_transport_tls);
     run("llm_protocols", test_llm_protocols);
     run("llm_platform", test_llm_platform);
     run("digest", test_digest);

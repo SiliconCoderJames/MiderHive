@@ -22,6 +22,52 @@ join the hive over HTTP or MCP.
 > `%USERPROFILE%\.miderhive`). The old `AGENTHIVE_*` / `ZCODE_*` names and the old data
 > directory are recognised and migrated automatically.
 
+## [1.7.0-rc1] - 2026-12-12
+
+### Added
+- **Linux x86_64 release.** First official Linux build, packaged as AppImage, portable
+  `tar.gz` and `.deb`. The Linux CI job builds with Ninja + Qt 6.8.3 on Ubuntu 22.04, runs the
+  unit/integration/MCP/GUI checks, packages the artifacts, and smoke-tests the AppImage on
+  Ubuntu 24.04.
+- **OpenSSL-backed LLM transport on Linux.** `HttplibTransport` reuses the vendored
+  cpp-httplib client with `CPPHTTPLIB_OPENSSL_SUPPORT`: streaming `ContentReceiver`, hard
+  cancellation via `Client::stop()`, connect/read/write timeouts, `HTTPS_PROXY`/`HTTP_PROXY`/
+  `ALL_PROXY` with `NO_PROXY`, basic proxy auth, and `MIDERHIVE_CA_BUNDLE` for private CAs.
+  Windows continues to use WinHTTP; macOS remains a stub.
+- **Linux connect-wizard paths.** The agent connect wizard and `agent-cli auto-connect` now
+  resolve `~/.config`, `~/.local/share`, `~/.codex`, `~/.cursor`, `~/.claude` and the other
+  tool-specific Linux locations instead of reading empty `%APPDATA%`/`%USERPROFILE%`
+  variables. Claude Desktop is treated as unavailable on Linux and Claude Code keeps using the
+  project-root `.mcp.json`.
+- **Linux packaging tooling.** `scripts/fetch-deps.sh`, `scripts/fetch-linuxdeploy.sh`,
+  `scripts/package-linux.sh`, `scripts/ci_local.sh`, `scripts/linux_smoke_test.py` and
+  `scripts/appimage_smoke.py`; `packaging/linux/` adds the `.desktop` file, 256×256 icon and
+  an example systemd user unit.
+- **Linux CI/release jobs.** `linux-build-test` (Ubuntu 22.04) and `linux-smoke-24-04`
+  (Ubuntu 24.04) in `ci.yml`; `linux-release` in `release.yml` uploads AppImage/tar.gz/deb and
+  `SHA256SUMS-linux.txt` to the same GitHub Release as the Windows assets.
+
+### Changed
+- **CMake is platform-clean.** `miderhive_add_version_resource()` is a no-op outside Windows,
+  `app.rc`/`WIN32` are Windows-only, and Linux gets an install rule for the workbench.
+- **Linux fonts.** The QSS and application font stack now prefer Noto Sans CJK / Source Han
+  Sans / WenQuanYi Micro Hei / DejaVu Sans instead of hardcoding Segoe UI/YaHei.
+- **No tray, no silent hide.** On desktops without a system tray, closing the workbench asks
+  for confirmation and quits instead of hiding to a tray that does not exist.
+- **Linux has no in-app auto-update.** The update page shows manual download instructions and a
+  Releases link; the Windows updater is unchanged.
+
+### Fixed
+- **Linux permissions.** On POSIX, `~/.miderhive`, `config/` and `backup/` are created `0700`;
+  `master.key`, `agents.json`, `llm.json`, MCP config files and backups are written `0600`.
+- **UI harness on Linux.** `ensureFonts()` now uses `fc-match` (falling back to a recursive
+  `/usr/share/fonts` scan) instead of reading the Windows `WINDIR` font directory.
+
+### Security
+- Linux packages are **not code-signed**; verify them with `SHA256SUMS-linux.txt`.
+- `MIDERHIVE_CA_BUNDLE` is the only way to trust a private CA for LLM calls; the default is
+  the OpenSSL system trust store.
+
 ## [Unreleased]
 
 ### Added

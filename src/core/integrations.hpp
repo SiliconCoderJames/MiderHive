@@ -108,6 +108,42 @@ inline const char* configRootKind(const std::string& id) {
     return "home";
 }
 
+// 配置根的真实位置（GUI 的 QStandardPaths 与 CLI 的 envOr 必须同源）：
+//   home   -> Windows %USERPROFILE%       | POSIX $HOME
+//   appdata-> Windows %APPDATA%           | POSIX $XDG_CONFIG_HOME (~/.config)
+//   local  -> Windows %LOCALAPPDATA%      | POSIX $XDG_DATA_HOME  (~/.local/share)
+// 之前 CLI auto-connect 直接读 LOCALAPPDATA/APPDATA/USERPROFILE，在 Linux 上
+// 三个变量都不存在，拼接出 "/Programs/..." 这种永远不存在的路径。
+inline std::string homeRootDir() {
+#ifdef _WIN32
+    return ah::envOr({"USERPROFILE"});
+#else
+    return ah::envOr({"HOME"});
+#endif
+}
+
+inline std::string configRootDir() {
+#ifdef _WIN32
+    return ah::envOr({"APPDATA"});
+#else
+    const std::string xdg = ah::envOr({"XDG_CONFIG_HOME"});
+    if (!xdg.empty()) return xdg;
+    const std::string home = homeRootDir();
+    return home.empty() ? std::string() : home + "/.config";
+#endif
+}
+
+inline std::string dataRootDir() {
+#ifdef _WIN32
+    return ah::envOr({"LOCALAPPDATA"});
+#else
+    const std::string xdg = ah::envOr({"XDG_DATA_HOME"});
+    if (!xdg.empty()) return xdg;
+    const std::string home = homeRootDir();
+    return home.empty() ? std::string() : home + "/.local/share";
+#endif
+}
+
 // ---------------- 本机安装检测（Qt-free；GUI 与 CLI 共用）----------------
 // 文件系统操作一律经 ah::fsPath（util.h；UTF-8 → 宽字符，原因见彼处注释）。
 
@@ -147,6 +183,7 @@ inline bool exeOnPath(const std::string& exeName) {
 // 已安装的信号——语义是"误报可接受、漏报不可接受"（检测不到只影响提示文案，
 // 不拦任何操作）。
 inline std::vector<std::string> candidatePaths(const std::string& id) {
+#ifdef _WIN32
     const std::string local = ah::envOr({"LOCALAPPDATA"});
     const std::string appdata = ah::envOr({"APPDATA"});
     const std::string home = ah::envOr({"USERPROFILE"});
@@ -160,7 +197,7 @@ inline std::vector<std::string> candidatePaths(const std::string& id) {
     if (id == "droid")
         return {home + "/.factory", local + "/Programs/droid", appdata + "/npm/droid.cmd"};
     if (id == "dsh")
-        return {home + "/.dsh", appdata + "/npm/dsh.cmd", appdata + "/npm/dsh"};
+            return {home + "/.dsh", appdata + "/npm/dsh.cmd", appdata + "/npm/dsh"};
     if (id == "hermes")
         return {local + "/hermes", local + "/Programs/hermes", appdata + "/npm/hermes.cmd"};
     if (id == "zcode")
@@ -180,6 +217,50 @@ inline std::vector<std::string> candidatePaths(const std::string& id) {
         return {local + "/Programs/Windsurf", home + "/.codeium/windsurf"};
     if (id == "kiro")
         return {local + "/Programs/Kiro", home + "/.kiro"};
+#else
+    // Linux：PATH 上的可执行名由 exeOnPath 负责；这里补"已安装但不在 PATH"
+    // 与配置目录候选。语义仍是误报可接受、漏报不可接受。
+    const std::string home = homeRootDir();
+    const std::string config = configRootDir();
+    const std::string data = dataRootDir();
+    if (id == "claude-code")
+        return {home + "/.claude", home + "/.local/bin/claude", home + "/.npm-global/bin/claude",
+                "/usr/local/bin/claude", "/usr/bin/claude"};
+    if (id == "codex")
+        return {home + "/.codex", home + "/.local/bin/codex", home + "/.npm-global/bin/codex",
+                "/usr/local/bin/codex", "/usr/bin/codex"};
+    if (id == "droid")
+        return {home + "/.factory", home + "/.local/bin/droid", home + "/.npm-global/bin/droid",
+                "/usr/local/bin/droid"};
+    if (id == "dsh")
+        return {home + "/.dsh", home + "/.local/bin/dsh", home + "/.npm-global/bin/dsh",
+                "/usr/local/bin/dsh"};
+    if (id == "hermes")
+        return {home + "/.hermes", config + "/hermes", data + "/hermes",
+                home + "/.local/bin/hermes", "/usr/local/bin/hermes"};
+    if (id == "zcode")
+        return {home + "/.zcode", home + "/.local/bin/zcode", "/usr/local/bin/zcode"};
+    if (id == "cursor")
+        return {home + "/.cursor", config + "/Cursor", "/usr/share/cursor", "/opt/Cursor",
+                home + "/.local/bin/cursor", "/usr/local/bin/cursor"};
+    if (id == "copilot")
+        return {home + "/.vscode/extensions", config + "/Code", "/usr/share/code",
+                "/usr/bin/code"};
+    if (id == "gemini")
+        return {home + "/.gemini", home + "/.local/bin/gemini", home + "/.npm-global/bin/gemini",
+                "/usr/local/bin/gemini"};
+    if (id == "qwen")
+        return {home + "/.qwen", home + "/.local/bin/qwen", home + "/.npm-global/bin/qwen",
+                "/usr/local/bin/qwen"};
+    if (id == "iflow")
+        return {home + "/.iflow", home + "/.local/bin/iflow", home + "/.npm-global/bin/iflow",
+                "/usr/local/bin/iflow"};
+    if (id == "windsurf")
+        return {home + "/.codeium/windsurf", config + "/Windsurf", "/opt/Windsurf",
+                "/usr/share/windsurf"};
+    if (id == "kiro")
+        return {home + "/.kiro", config + "/Kiro", "/opt/Kiro", "/usr/share/kiro"};
+#endif
     return {};
 }
 
@@ -301,6 +382,28 @@ inline std::string cmdQuote(const std::string& v) {
     return out;
 }
 
+// POSIX 单引号最安全：$、`、\\ 都不会展开。内部单引号用 '\'' 拼接。
+// Windows 仍用 cmdQuote（cmd.exe 的元字符规则不同，不能混用）。
+inline std::string shellQuote(const std::string& v) {
+    std::string out = "'";
+    for (char c : v) {
+        if (c == '\'')
+            out += "'\\''";
+        else
+            out += c;
+    }
+    out += "'";
+    return out;
+}
+
+inline std::string quoteForShell(const std::string& v) {
+#ifdef _WIN32
+    return cmdQuote(v);
+#else
+    return shellQuote(v);
+#endif
+}
+
 inline std::string cliCommand(const std::string& id, const std::string& command,
                               const std::string& agentName, const std::string& agentKey,
                               int port = 8787) {
@@ -311,14 +414,14 @@ inline std::string cliCommand(const std::string& id, const std::string& command,
         port == 8787 ? "" : " --env MIDERHIVE_PORT=" + std::to_string(port);
     if (id == "claude-code")
         return "claude mcp add miderhive \\\n"
-               "  -e MIDERHIVE_AGENT_NAME=" + cmdQuote(agentName) +
-               " \\\n  -e MIDERHIVE_AGENT_KEY=" + cmdQuote(agentKey) +
+               "  -e MIDERHIVE_AGENT_NAME=" + quoteForShell(agentName) +
+               " \\\n  -e MIDERHIVE_AGENT_KEY=" + quoteForShell(agentKey) +
                portClaude +
-               " \\\n  -- \"" + command + "\"";
+               " \\\n  -- " + quoteForShell(command);
     if (id == "droid")
-        return "droid mcp add miderhive \"" + command +
-               "\" \\\n  --env MIDERHIVE_AGENT_NAME=" + cmdQuote(agentName) +
-               " --env MIDERHIVE_AGENT_KEY=" + cmdQuote(agentKey) +
+        return "droid mcp add miderhive " + quoteForShell(command) +
+               " \\\n  --env MIDERHIVE_AGENT_NAME=" + quoteForShell(agentName) +
+               " --env MIDERHIVE_AGENT_KEY=" + quoteForShell(agentKey) +
                portDroid;
     return "";
 }
@@ -641,11 +744,18 @@ inline bool writeFileUtf8(const std::string& path, const std::string& text) {
             return false;
         }
     }
+    // MCP 配置里含 Agent 明文密钥：临时文件在 rename 之前就收紧到 0600，
+    // 避免"写完到改名之间"有一个 0644 的窗口。
+    if (!setPrivateFilePermissions(tmp)) {
+        fs::remove(tmp, ec);
+        return false;
+    }
     fs::rename(fsPath(tmp), fsPath(path), ec);
     if (ec) {
         fs::remove(tmp, ec);
         return false;
     }
+    if (!setPrivateFilePermissions(path)) return false;
     return true;
 }
 
@@ -662,7 +772,13 @@ inline bool backupFile(const std::string& path) {
     fs::remove(fsPath(bak), ec);
     ec.clear();
     fs::copy_file(fsPath(path), fsPath(bak), fs::copy_options::overwrite_existing, ec);
-    return !ec;
+    if (ec) return false;
+    // 备份里同样有旧密钥，权限不能比原文件更松。
+    if (!setPrivateFilePermissions(bak)) {
+        fs::remove(fsPath(bak), ec);
+        return false;
+    }
+    return true;
 }
 
 // ---------------- 写入 ----------------
