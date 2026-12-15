@@ -2872,7 +2872,7 @@ static void test_llm_transport_tls() {
     using namespace ah::llm;
     const std::string cert = std::string(MIDERHIVE_SOURCE_DIR) + "/tests/certs/localhost.pem";
     const std::string key = std::string(MIDERHIVE_SOURCE_DIR) + "/tests/certs/localhost-key.pem";
-    httplib::SSLServer svr(cert, key);
+    httplib::SSLServer svr(cert.c_str(), key.c_str());
     if (!svr.is_valid()) {
         std::printf("  [skip] llm_transport_tls: SSLServer could not load the test cert\n");
         return;
