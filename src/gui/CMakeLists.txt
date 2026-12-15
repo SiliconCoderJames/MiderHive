@@ -71,17 +71,20 @@ if(BUILD_TESTS)
     target_sources(ui_harness PRIVATE brand.qrc)
 
     # ---- 界面截图工具（开发 / 文档用，不是门禁）：整窗截图 + 对话框巡览 ----
-    # pages 模式在真实桌面上截整窗（含系统标题栏），dialogs 模式离屏截对话框并做版式检查。
-    # 用法见 src/harness/shots_main.cpp 的头注释。PrintWindow / DwmGetWindowAttribute 需要系统库。
-    add_executable(ui_shots
-        ../harness/shots_main.cpp
-    )
-    target_link_libraries(ui_shots PRIVATE miderhive_gui dwmapi user32 gdi32)
-    set_target_properties(ui_shots PROPERTIES AUTOMOC ON AUTORCC ON)
-    qt_add_resources(ui_shots "theme"
-        PREFIX "/theme"
-        FILES qss/dark.qss qss/spin-arrow-up.svg qss/spin-arrow-down.svg)
-    target_sources(ui_shots PRIVATE brand.qrc)
+    # pages 模式在真实 Windows 桌面上截整窗，依赖 PrintWindow / DwmGetWindowAttribute；
+    # dialogs 模式离屏截对话框并做版式检查。当前实现混合使用 Windows API，因此只在
+    # Windows 构建该工具，避免 Linux CI 因 windows.h / dwmapi.h 失败。
+    if(WIN32)
+        add_executable(ui_shots
+            ../harness/shots_main.cpp
+        )
+        target_link_libraries(ui_shots PRIVATE miderhive_gui dwmapi user32 gdi32)
+        set_target_properties(ui_shots PROPERTIES AUTOMOC ON AUTORCC ON)
+        qt_add_resources(ui_shots "theme"
+            PREFIX "/theme"
+            FILES qss/dark.qss qss/spin-arrow-up.svg qss/spin-arrow-down.svg)
+        target_sources(ui_shots PRIVATE brand.qrc)
+    endif()
 endif()
 
 # ---- 可复现的 Qt 运行时部署 ----
