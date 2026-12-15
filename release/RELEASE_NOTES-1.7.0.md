@@ -39,6 +39,8 @@ Linux notes:
 
 ### What changed
 
+- This prerelease also includes centralized prompt governance, safer Copilot setup output,
+  UTF-8-safe digest runs, and the latest Windows UI/dialog fixes from master.
 - Full Linux port: CMake platform guards, OpenSSL-backed LLM transport, XDG config paths for
   the agent connect wizard, Linux font fallbacks, tray-less desktop handling, and `0600`
   permissions for key/config files.

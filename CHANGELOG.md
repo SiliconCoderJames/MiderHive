@@ -22,7 +22,7 @@ join the hive over HTTP or MCP.
 > `%USERPROFILE%\.miderhive`). The old `AGENTHIVE_*` / `ZCODE_*` names and the old data
 > directory are recognised and migrated automatically.
 
-## [1.7.0-rc1] - 2026-12-12
+## [1.7.0-rc1] - 2026-12-15
 
 ### Added
 - **Linux x86_64 release.** First official Linux build, packaged as AppImage, portable
@@ -46,31 +46,6 @@ join the hive over HTTP or MCP.
 - **Linux CI/release jobs.** `linux-build-test` (Ubuntu 22.04) and `linux-smoke-24-04`
   (Ubuntu 24.04) in `ci.yml`; `linux-release` in `release.yml` uploads AppImage/tar.gz/deb and
   `SHA256SUMS-linux.txt` to the same GitHub Release as the Windows assets.
-
-### Changed
-- **CMake is platform-clean.** `miderhive_add_version_resource()` is a no-op outside Windows,
-  `app.rc`/`WIN32` are Windows-only, and Linux gets an install rule for the workbench.
-- **Linux fonts.** The QSS and application font stack now prefer Noto Sans CJK / Source Han
-  Sans / WenQuanYi Micro Hei / DejaVu Sans instead of hardcoding Segoe UI/YaHei.
-- **No tray, no silent hide.** On desktops without a system tray, closing the workbench asks
-  for confirmation and quits instead of hiding to a tray that does not exist.
-- **Linux has no in-app auto-update.** The update page shows manual download instructions and a
-  Releases link; the Windows updater is unchanged.
-
-### Fixed
-- **Linux permissions.** On POSIX, `~/.miderhive`, `config/` and `backup/` are created `0700`;
-  `master.key`, `agents.json`, `llm.json`, MCP config files and backups are written `0600`.
-- **UI harness on Linux.** `ensureFonts()` now uses `fc-match` (falling back to a recursive
-  `/usr/share/fonts` scan) instead of reading the Windows `WINDIR` font directory.
-
-### Security
-- Linux packages are **not code-signed**; verify them with `SHA256SUMS-linux.txt`.
-- `MIDERHIVE_CA_BUNDLE` is the only way to trust a private CA for LLM calls; the default is
-  the OpenSSL system trust store.
-
-## [Unreleased]
-
-### Added
 - **Central prompt governance** - digest, Ask Console, MCP instructions and the Copilot
   instruction block now come from one Qt-free `ah::prompts` module, guarded by byte-level
   golden files. Digest prompts use separate system/user messages, declare the UTC window,
@@ -84,17 +59,30 @@ join the hive over HTTP or MCP.
   digest is written (and on every maintenance run), digest entries older than **30 days**
   and everything beyond the newest **200** are deleted, vectors included, in one audited
   transaction (`digest.prune`). `POST /api/maintenance` stats now include `deleted_digests`.
-
-### Security
-- **Copilot setup no longer invites credentials into repositories.** The generated Markdown
-  references environment variables instead of embedding the agent name and API key.
-
-### Fixed
-- **Digest runs no longer crash on long Chinese text.** Activity fields are cut on complete
-  UTF-8 character boundaries, LLM request serialization replaces malformed bytes instead of
-  throwing, and unexpected digest exceptions are converted into a normal failed run.
+- `ui_shots` (`src/harness/shots_main.cpp`), a screenshot workbench for docs and design work.
+  `pages` captures the whole window (system title bar included) of every panel on the real
+  desktop without stealing focus, pressing itself to the bottom of the Z-order, clearing hover
+  state, and keeping all interface settings in an INI inside the data directory (the real
+  registry is untouched). `dialogs` walks every dialog and menu offscreen and runs layout
+  checks (widget clipped by the dialog, label text cut off, destructive button as default,
+  no focus target, cramped multi-line editors). `--demo` seeds a coherent demo data set
+  in-process: 14 days of per-agent usage, budget derived to ~48 %, knowledge, memory in all
+  five sections, skills with invocation heat, conversations including an over-preview-length
+  note, and errors. Not a CI gate; data comes from the caller otherwise.
+- Harness rules: every nav item must have an icon, the language button must show a readable
+  name, and in the graph scenes every node (with its title) must stay inside the canvas —
+  the chrome lives outside the per-panel snapshots, which is exactly why the defects above
+  survived two screen-by-screen reviews of the panels.
 
 ### Changed
+- **CMake is platform-clean.** `miderhive_add_version_resource()` is a no-op outside Windows,
+  `app.rc`/`WIN32` are Windows-only, and Linux gets an install rule for the workbench.
+- **Linux fonts.** The QSS and application font stack now prefer Noto Sans CJK / Source Han
+  Sans / WenQuanYi Micro Hei / DejaVu Sans instead of hardcoding Segoe UI/YaHei.
+- **No tray, no silent hide.** On desktops without a system tray, closing the workbench asks
+  for confirmation and quits instead of hiding to a tray that does not exist.
+- **Linux has no in-app auto-update.** The update page shows manual download instructions and a
+  Releases link; the Windows updater is unchanged.
 - **MCP guidance is clearer and protocol text is pinned.** `agents_list`, `knowledge_add`
   and `message_list` descriptions were tightened; server instructions now include heartbeat,
   error listing, memory removal and knowledge lookup/version operations. `mcp_check.py`
@@ -107,6 +95,66 @@ join the hive over HTTP or MCP.
   semantic search and the knowledge graph no longer return entries tagged `digest` - they
   are platform bookkeeping, not reusable knowledge. Filter by tag `digest` to see them;
   the Usage panel's "View digests" deep link keeps working unchanged.
+
+### Fixed
+- **Linux permissions.** On POSIX, `~/.miderhive`, `config/` and `backup/` are created `0700`;
+  `master.key`, `agents.json`, `llm.json`, MCP config files and backups are written `0600`.
+- **UI harness on Linux.** `ensureFonts()` now uses `fc-match` (falling back to a recursive
+  `/usr/share/fonts` scan) instead of reading the Windows `WINDIR` font directory.
+- **Digest runs no longer crash on long Chinese text.** Activity fields are cut on complete
+  UTF-8 character boundaries, LLM request serialization replaces malformed bytes instead of
+  throwing, and unexpected digest exceptions are converted into a normal failed run.
+- **First-run onboarding was a dead end.** Clicking any tool button in the welcome dialog
+  answered "Enter an agent name first" and stopped: the name field lives in a result panel that
+  only appeared after every step succeeded, so it could never be reached (the self-test missed
+  it because it filled the name in programmatically first). The panel now opens as soon as a
+  tool is picked, the identity name is prefilled with that tool's default (switching tools
+  updates it unless you have edited it), the page scrolls with the height capped to the screen,
+  and "Get started" is pinned below the scroll area.
+- **The sidebar language button collapsed to "···" with a dropdown arrow.** The footer is one
+  ~170 px line and full native names ("简体中文", "Italiano") do not fit. It shows a short name
+  (中 / 繁 / 日 / 한 / DE / FR / IT / EN) now; the full name moved to the tooltip, and the rule
+  that hides the dropdown arrow is re-applied with the rest of the button styles on every theme
+  change (it used to be overwritten, bringing the arrow back).
+- The graph nav item had no icon (the sidebar asked the icon factory for "graph", it only knows
+  "waypoints"), and the graph page header used the overview icon. Both draw the waypoints icon.
+- **The knowledge graph opened off-centre with nodes clipped by the canvas edge.** The layout
+  starts when the panel is constructed, while the canvas is still its default 100×30; by the
+  time the user first opens the page the canvas is full size but the settled layout stays where
+  it was. Showing or resizing the panel now shifts the whole graph (relative positions kept,
+  drag in progress included) so it centres on the visible canvas.
+- The status bar drew a light separator at the right edge of every cell (Qt's classic segmented
+  look, glaring in a dark theme). Off.
+- Errors panel: the table had 2/5 of the splitter and the title column collapsed to
+  "agents.json 写…" while the detail pane had room to spare — 3/2 now. The manual-report
+  severity dropdown lists all four severities with the same localized names the table uses (it
+  was missing "错误 error" and mixed names with raw enums).
+- The "Ask console" footer button had no border and looked unrelated to the two beside it; all
+  three footer buttons share one style, re-applied on theme changes.
+- The compose dialog's kind dropdown listed raw enums (note / question / task) while the
+  message bubbles say 留言 / 提问 / 任务 — localized names now, enum in the item data. Subject
+  has a placeholder and the body a minimum height.
+- Multi-line form dialogs opened at their minimum size: new knowledge entry 310 px wide,
+  "Mark resolved" 278 px, memory history query 200 px. They open at working sizes through a
+  shared helper now.
+- The knowledge entry viewer's meta line hugged the window edge; the layout has real margins.
+- The About page said "Ctrl 1-7" for panel switching (nine panels since the graph landed) and
+  did not mention Ctrl+Q.
+- Usage ring: the used/total caption was placed with fixed pixel offsets and collided with the
+  arc ends in narrow cards (1080×680). Its position follows the radius now, falls back to the
+  compact form, and is dropped when even that does not fit through the ring opening (the
+  percentage centres itself in the ring then).
+- Skills table: at 1080×680 the stretch column was crushed below its header text
+  ("使用热度" showed as "用热") and the table grew no scrollbar. The last column stretches only
+  when everything fits; otherwise columns keep their content width and the table scrolls
+  (re-checked on resize and on every refresh).
+
+### Security
+- Linux packages are **not code-signed**; verify them with `SHA256SUMS-linux.txt`.
+- `MIDERHIVE_CA_BUNDLE` is the only way to trust a private CA for LLM calls; the default is
+  the OpenSSL system trust store.
+- **Copilot setup no longer invites credentials into repositories.** The generated Markdown
+  references environment variables instead of embedding the agent name and API key.
 
 ## [1.6.2] - 2026-11-25
 
