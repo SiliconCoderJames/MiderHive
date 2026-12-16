@@ -380,7 +380,7 @@ jobs:
           persist-credentials: false
 
       - name: Download Linux AppImage
-        uses: actions/download-artifact@d3f86a106a0cad2d5b1b272e819096c83b55d1b6 # v4.1.7
+        uses: actions/download-artifact@fa0a91b85d4f404e444e00e005971372dc801d16 # v4.1.8
         with:
           name: miderhive-linux-appimage
           path: release
