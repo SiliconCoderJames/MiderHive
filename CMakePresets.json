@@ -22,13 +22,63 @@
         "CMAKE_BUILD_TYPE": "Debug",
         "CMAKE_PREFIX_PATH": "C:/Qt/6.8.3/msvc2022_64"
       }
+    },
+    {
+      "name": "linux-release",
+      "displayName": "Linux x86_64 Release (Ninja)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/linux-release",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_PREFIX_PATH": "$env{QT_ROOT_DIR}"
+      }
+    },
+    {
+      "name": "linux-debug",
+      "displayName": "Linux x86_64 Debug (Ninja)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/linux-debug",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_PREFIX_PATH": "$env{QT_ROOT_DIR}"
+      }
     }
   ],
   "buildPresets": [
-    { "name": "release", "configurePreset": "msvc-release", "configuration": "Release" },
-    { "name": "debug", "configurePreset": "msvc-debug", "configuration": "Debug" }
+    {
+      "name": "release",
+      "configurePreset": "msvc-release",
+      "configuration": "Release"
+    },
+    {
+      "name": "debug",
+      "configurePreset": "msvc-debug",
+      "configuration": "Debug"
+    },
+    {
+      "name": "linux-release",
+      "configurePreset": "linux-release"
+    },
+    {
+      "name": "linux-debug",
+      "configurePreset": "linux-debug"
+    }
   ],
   "testPresets": [
-    { "name": "release", "configurePreset": "msvc-release", "configuration": "Release", "output": { "outputOnFailure": true } }
+    {
+      "name": "release",
+      "configurePreset": "msvc-release",
+      "configuration": "Release",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "linux-release",
+      "configurePreset": "linux-release",
+      "output": {
+        "outputOnFailure": true
+      }
+    }
   ]
 }

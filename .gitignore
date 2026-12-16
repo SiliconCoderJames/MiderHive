@@ -16,6 +16,7 @@ dist.new/
 # 保证手动发布与 CI 发布文案一致（v1.1.0 的正文就曾退化为 fallback 文案）。
 release/*
 !release/RELEASE_NOTES-*.md
+!release/README.md
 
 # Python 脚本（可行性验证 / 演示数据播种）产生的字节码缓存
 __pycache__/

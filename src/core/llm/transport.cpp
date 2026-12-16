@@ -1,17 +1,18 @@
-// WinHTTP 传输实现。要点：
-//   - 会话级 WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY：系统代理/PAC 免费生效
-//     （访问 api.openai.com / api.anthropic.com 常需系统代理，这是选型主因）；
-//   - URL 用 WinHttpCrackUrl 拆解，UTF-8 一律先转 UTF-16 再进 WinHTTP
-//     （与平台 fsPath/envOr 同一防错位纪律——绝不按 ANSI 代码页窄转换）；
-//   - 状态码先判：>=400 不流式回调，整读进 body 供上层翻译错误；
-//   - 流式：QueryDataAvailable/ReadData 循环逐块喂 onChunk，回调返回 false
-//     即中止（用户取消场景，err="cancelled"）；
-//   - 错误码翻译成人话并附原始码，绝不静默失败（项目防呆纪律）。
-// 平台守卫：非 Windows 编译为恒败桩（与 rsaVerifySha256Pkcs1 同策略）。
+// LLM 传输实现。Windows 走 WinHTTP（系统代理/PAC、系统证书栈）；Linux 走
+// cpp-httplib + OpenSSL（流式、环境变量代理、MIDERHIVE_CA_BUNDLE）。要点：
+//   - URL 拆解后只把 authority 交给 Client，path+query 作为 request-target；
+//   - 状态码先判：>=400 不把错误体当增量 token 回调，整读进 body 供上层翻译；
+//   - 流式：逐块喂 onChunk，回调返回 false 即中止（用户取消，err="cancelled"）；
+//   - 取消：Windows 关闭请求句柄 / Linux Client::stop()，阻塞读立即失败；
+//   - 错误翻译成人话并附原始码，绝不静默失败（项目防呆纪律）。
+// 平台守卫：macOS 等其他平台编译为恒败桩（与 rsaVerifySha256Pkcs1 同策略）。
 #include "core/llm/transport.h"
 
+#include <algorithm>
 #include <atomic>
+#include <cstdint>
 #include <mutex>
+#include <string>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -22,23 +23,284 @@
 #endif
 #include <windows.h>
 #include <winhttp.h>
+#elif defined(__linux__)
+#include <httplib.h>
+
+#include "core/util.h"  // envOr：代理/CA 环境变量统一走这里
 #endif
 
 namespace ah::llm {
 
 namespace {
 
-#ifndef _WIN32
-// 非 Windows：本平台暂不支持 LLM 外呼（诚实报错，绝不静默成功）
+#if !defined(_WIN32) && !defined(__linux__)
+// 非 Windows / Linux：本平台暂不支持 LLM 外呼（诚实报错，绝不静默成功）
 class StubTransport final : public ITransport {
 public:
     HttpResponse send(const HttpRequest&, const ChunkSink&) override {
         HttpResponse out;
         out.err = "LLM calls are not supported on this platform yet "
-                  "(the transport currently ships on Windows only)";
+                  "(the transport currently ships on Windows and Linux)";
         return out;
     }
     void cancel() override {}
+};
+#elif defined(__linux__)
+
+// ---- Linux：cpp-httplib + OpenSSL ----
+// 选型：不额外引入 libcurl，复用工程已 vendor 的 cpp-httplib；OpenSSL 提供系统
+// 证书栈与 TLS。代理与 Windows 的 WinHTTP 不同——没有 PAC/系统代理，明确读
+// HTTPS_PROXY/HTTP_PROXY/ALL_PROXY 环境变量；NO_PROXY 做后缀匹配。
+// 流式：httplib::Request::content_receiver 逐块回调（Post 没有公开的
+// ContentReceiver 重载，但 send(Request&) 支持），同时缓冲完整 body 供错误解析。
+// 取消：从另一线程 Client::stop()；阻塞中的 send 立即以 Error::Canceled 返回。
+
+std::string httplibError(httplib::Error e) {
+    using httplib::Error;
+    switch (e) {
+        case Error::Connection:
+            return "connection failed - is the endpoint reachable?";
+        case Error::ConnectionTimeout:
+            return "connection timed out";
+        case Error::Read:
+            return "read timed out or the connection dropped";
+        case Error::Write:
+            return "write failed";
+        case Error::Canceled:
+            return "cancelled";
+        case Error::SSLServerVerification:
+            return "TLS certificate verification failed";
+        case Error::SSLLoadingCerts:
+            return "TLS certificate could not be loaded";
+        case Error::SSLConnection:
+            return "TLS handshake failed";
+        case Error::ProxyConnection:
+            return "proxy connection failed";
+        case Error::ExceedRedirectCount:
+            return "too many redirects";
+        default:
+            return "network error (" + std::to_string(static_cast<int>(e)) + ")";
+    }
+}
+
+struct ProxySetting {
+    std::string host;
+    int port = 0;
+    std::string user;
+    std::string password;
+};
+
+ProxySetting parseProxyUrl(const std::string& raw) {
+    ProxySetting out;
+    std::string value = raw;
+    const size_t scheme = value.find("://");
+    if (scheme != std::string::npos) value = value.substr(scheme + 3);
+    const size_t path = value.find_first_of("/#");
+    if (path != std::string::npos) value = value.substr(0, path);
+    const size_t at = value.rfind('@');
+    if (at != std::string::npos) {
+        const std::string userinfo = value.substr(0, at);
+        value = value.substr(at + 1);
+        const size_t colon = userinfo.find(':');
+        if (colon == std::string::npos) {
+            out.user = userinfo;
+        } else {
+            out.user = userinfo.substr(0, colon);
+            out.password = userinfo.substr(colon + 1);
+        }
+    }
+    const size_t colon = value.rfind(':');
+    if (colon == std::string::npos) return {};
+    out.host = value.substr(0, colon);
+    try {
+        out.port = std::stoi(value.substr(colon + 1));
+    } catch (...) {
+        return {};
+    }
+    if (out.host.empty() || out.port <= 0 || out.port > 65535) return {};
+    return out;
+}
+
+ProxySetting proxyFromEnv() {
+    const std::string raw =
+        ah::envOr({"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy",
+                   "ALL_PROXY", "all_proxy"});
+    if (raw.empty()) return {};
+    return parseProxyUrl(raw);
+}
+
+std::string lowerCopy(std::string s) {
+    for (char& c : s)
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    return s;
+}
+
+bool noProxyMatches(const std::string& host, const std::string& noProxy) {
+    if (noProxy.empty()) return false;
+    const std::string h = lowerCopy(host);
+    size_t start = 0;
+    while (start <= noProxy.size()) {
+        const size_t end = noProxy.find(',', start);
+        std::string item = noProxy.substr(
+            start, end == std::string::npos ? std::string::npos : end - start);
+        start = end == std::string::npos ? noProxy.size() + 1 : end + 1;
+        while (!item.empty() && (item.front() == ' ' || item.front() == '\t')) item.erase(item.begin());
+        while (!item.empty() && (item.back() == ' ' || item.back() == '\t')) item.pop_back();
+        item = lowerCopy(item);
+        if (item.empty()) continue;
+        if (item == "*") return true;
+        if (!item.empty() && item[0] == '.') {
+            if (!h.empty() && h.size() >= item.size() &&
+                h.compare(h.size() - item.size(), item.size(), item) == 0)
+                return true;
+        } else if (h == item) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// cpp-httplib 的 Client 构造函数只接受 scheme://host[:port]（内部 regex_match
+// 要求整串匹配）；把带 path 的完整 URL 直接传进去会 is_valid()==false。这里把
+// authority 与 path+query 拆开：Client 用 authority，send(Request) 用 path。
+std::string authorityOf(const std::string& url) {
+    const size_t scheme = url.find("://");
+    if (scheme == std::string::npos) return url;
+    const size_t hostStart = scheme + 3;
+    const size_t slash = url.find('/', hostStart);
+    const size_t question = url.find('?', hostStart);
+    const size_t hash = url.find('#', hostStart);
+    size_t end = std::min(slash, question);
+    if (hash != std::string::npos) end = std::min(end, hash);
+    return end == std::string::npos ? url : url.substr(0, end);
+}
+
+// 从完整 URL 取 path+query 作为 request-target（Client 已持有 host/port）。
+std::string requestPathOf(const std::string& url) {
+    const size_t scheme = url.find("://");
+    const size_t hostStart = scheme == std::string::npos ? 0 : scheme + 3;
+    const size_t slash = url.find('/', hostStart);
+    const size_t question = url.find('?', hostStart);
+    const size_t hash = url.find('#', hostStart);
+    size_t start = std::min(slash, question);
+    if (hash != std::string::npos) start = std::min(start, hash);
+    if (start == std::string::npos) return "/";
+    if (url[start] == '?') return "/" + url.substr(start);
+    if (url[start] == '#') return "/";
+    return url.substr(start);
+}
+
+class HttplibTransport final : public ITransport {
+public:
+    void cancel() override {
+        cancelled_ = true;
+        std::lock_guard lock(clientMutex_);
+        if (client_) client_->stop();
+    }
+
+    HttpResponse send(const HttpRequest& req, const ChunkSink& onChunk) override {
+        cancelled_ = false;
+        HttpResponse res;
+        if (req.url.rfind("http://", 0) != 0 && req.url.rfind("https://", 0) != 0) {
+            res.err = "endpoint URL must start with http:// or https://";
+            return res;
+        }
+        httplib::Client cli(authorityOf(req.url));
+        if (!cli.is_valid()) {
+            res.err = "cannot parse the endpoint URL: " + req.url;
+            return res;
+        }
+        cli.set_connection_timeout(req.connectTimeoutSec);
+        cli.set_read_timeout(req.receiveTimeoutSec);
+        cli.set_write_timeout(req.sendTimeoutSec);
+        cli.set_follow_location(true);
+        if (const std::string ca = ah::envOr({"MIDERHIVE_CA_BUNDLE"}); !ca.empty())
+            cli.set_ca_cert_path(ca);
+
+        const ProxySetting proxy = proxyFromEnv();
+        if (proxy.host.empty() || noProxyMatches(cli.host(), ah::envOr({"NO_PROXY", "no_proxy"}))) {
+            // no proxy
+        } else {
+            cli.set_proxy(proxy.host, proxy.port);
+            if (!proxy.user.empty())
+                cli.set_proxy_basic_auth(proxy.user, proxy.password);
+        }
+
+        httplib::Headers headers;
+        for (const auto& [k, v] : req.headers) headers.emplace(k, v);
+
+        httplib::Request hreq;
+        hreq.method = "POST";
+        hreq.path = requestPathOf(req.url);
+        hreq.headers = std::move(headers);
+        hreq.body = req.body;
+
+        constexpr size_t kMaxBodyBytes = 32 * 1024 * 1024;  // 32MB：防慢滴端点无限吃内存
+        bool abortedBySink = false;
+        bool tooLarge = false;
+        bool responseOk = false;
+        hreq.response_handler = [&](const httplib::Response& r) -> bool {
+            responseOk = r.status >= 200 && r.status < 300;
+            return true;
+        };
+        if (onChunk) {
+            hreq.content_receiver = [&](const char* data, size_t len, uint64_t,
+                                        uint64_t) -> bool {
+                if (cancelled_.load()) {
+                    abortedBySink = true;
+                    return false;
+                }
+                if (len > 0) {
+                    if (res.body.size() + len > kMaxBodyBytes) {
+                        tooLarge = true;
+                        abortedBySink = true;
+                        return false;
+                    }
+                    res.body.append(data, len);
+                    // 错误响应只缓冲，不把 JSON 错误体当成增量 token 喂给界面
+                    if (responseOk && !onChunk(data, len)) {
+                        abortedBySink = true;
+                        return false;
+                    }
+                }
+                return true;
+            };
+        }
+
+        {
+            std::lock_guard lock(clientMutex_);
+            if (cancelled_.load()) {
+                res.err = "cancelled";
+                return res;
+            }
+            client_ = &cli;
+        }
+        auto result = cli.send(hreq);
+        {
+            std::lock_guard lock(clientMutex_);
+            client_ = nullptr;
+        }
+
+        if (!result) {
+            res.status = 0;
+            res.err = (cancelled_.load() || abortedBySink) ? "cancelled"
+                                                           : httplibError(result.error());
+            return res;
+        }
+        res.status = result->status;
+        if (res.body.empty()) res.body = result->body;
+        if (tooLarge || res.body.size() > kMaxBodyBytes) {
+            res.err = "response body too large (>32MB) - aborting to protect memory";
+            return res;
+        }
+        if (cancelled_.load() || abortedBySink) res.err = "cancelled";
+        return res;
+    }
+
+private:
+    std::mutex clientMutex_;
+    httplib::Client* client_ = nullptr;
+    std::atomic<bool> cancelled_{false};
 };
 #else
 
@@ -269,8 +531,10 @@ private:
 }  // namespace
 
 std::unique_ptr<ITransport> makeDefaultTransport() {
-#ifdef _WIN32
+#if defined(_WIN32)
     return std::make_unique<WinHttpTransport>();
+#elif defined(__linux__)
+    return std::make_unique<HttplibTransport>();
 #else
     return std::make_unique<StubTransport>();
 #endif

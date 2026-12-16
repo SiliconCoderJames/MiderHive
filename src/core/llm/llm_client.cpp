@@ -178,7 +178,8 @@ public:
         req.headers = {{"Content-Type", "application/json"},
                        {"Authorization", "Bearer " + cfg_.apiKey},
                        {"Accept", stream ? "text/event-stream" : "application/json"}};
-        req.body = body.dump();
+        req.body = body.dump(-1, ' ', false,
+                             nlohmann::detail::error_handler_t::replace);
 
         LlmReply acc;
         bool cancelled = false;
@@ -289,7 +290,8 @@ public:
                        {"x-api-key", cfg_.apiKey},
                        {"anthropic-version", "2023-06-01"},
                        {"Accept", stream ? "text/event-stream" : "application/json"}};
-        req.body = body.dump();
+        req.body = body.dump(-1, ' ', false,
+                             nlohmann::detail::error_handler_t::replace);
 
         LlmReply acc;
         bool cancelled = false;

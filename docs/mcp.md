@@ -67,6 +67,13 @@ claude mcp add miderhive -e MIDERHIVE_AGENT_NAME=claude -e MIDERHIVE_AGENT_KEY=<
 > （已实测，与 `-e` / `--env` 无关）。要么用 cmd.exe，要么就让 claude.exe 直接收到参数
 > （例如在 PowerShell 里用参数数组 `& claude @args`）。走上面的 `.mcp.json` 则完全没有这个问题。
 
+> **Linux 路径**：Claude Code 用项目根 `.mcp.json`（Claude Desktop 不支持 Linux）；
+> Codex `~/.codex/config.toml`；Cursor `~/.cursor/mcp.json`；Gemini/Qwen/iFlow
+> `~/.gemini/settings.json`、`~/.qwen/settings.json`、`~/.iflow/settings.json`；
+> Hermes `~/.local/share/hermes/config.yaml`（已存在 `~/.config/hermes` 或 `~/.hermes`
+> 时优先用已有路径）。`miderhive-mcp` 在 AppImage/tar.gz 的 `usr/bin/`，在 .deb 的
+> `/opt/miderhive/usr/bin/`（同时有 `/usr/bin/miderhive-mcp` wrapper）。
+
 ### Claude Desktop / Cursor（JSON）
 
 Claude Desktop：`%APPDATA%\Claude\claude_desktop_config.json`；
@@ -227,7 +234,11 @@ MIDERHIVE_PORT=8787
 ### GitHub Copilot
 
 Copilot 不支持 MCP。向导会生成一段 HTTP 指令块，粘进仓库的
-`.github/copilot-instructions.md`，Copilot 就会按同样的凭据调用本工作台的 HTTP API。
+`.github/copilot-instructions.md`。指令块**不包含**身份名或密钥，只在请求时引用
+`MIDERHIVE_AGENT_NAME` 和 `MIDERHIVE_AGENT_KEY`；请先在 Copilot 实际执行命令的环境中
+注入这两个变量。GitHub 托管 runner 无法访问你电脑上的 `127.0.0.1`，只有能访问本机
+HTTP 服务的执行环境才能直接使用这段指令。若曾把旧版含密钥的指令块提交进仓库，请删除
+明文并轮换该 Agent 密钥。
 
 ## 工具一览（27 个）
 

@@ -481,9 +481,12 @@ int main(int argc, char** argv) {
         auto rootFor = [&](const std::string& id) {
             if (!rootOverride.empty()) return rootOverride;
             const std::string kind = ah::integrations::configRootKind(id);
-            if (kind == "local") return ah::envOr({"LOCALAPPDATA"});
-            if (kind == "appdata") return ah::envOr({"APPDATA"});
-            return ah::envOr({"USERPROFILE"});
+            // 与 GUI 的 QStandardPaths 同源：Linux 上 LOCALAPPDATA/APPDATA/USERPROFILE
+            // 都不存在，直接读会拼出永远不存在的路径。core 的 root helper 负责
+            // XDG 回退（~/.config、~/.local/share、$HOME）。
+            if (kind == "local") return ah::integrations::dataRootDir();
+            if (kind == "appdata") return ah::integrations::configRootDir();
+            return ah::integrations::homeRootDir();
         };
         // 命令解析与 connect-snippet 同款：默认指向同目录的 miderhive-mcp
         std::string command = a.opts.count("command") ? a.opts.at("command") : "";
@@ -513,6 +516,14 @@ int main(int argc, char** argv) {
             auto skip = [&](const std::string& why) {
                 std::cout << "SKIP: " << t.id << " — " << why << "\n";
             };
+#ifndef _WIN32
+            // Linux 没有 Claude Desktop；claude-code 的落点是项目根 .mcp.json，
+            // 由 GUI 向导让用户挑目录。auto-connect 无头模式不猜项目路径。
+            if (t.id == "claude-code" && rootOverride.empty()) {
+                skip("Claude Desktop 不支持 Linux；请用项目根 .mcp.json 或接入向导");
+                continue;
+            }
+#endif
             // 已接入：配置里有 miderhive 条目（文本近似判定）→ 不动它
             {
                 std::string existing;

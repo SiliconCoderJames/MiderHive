@@ -18,7 +18,7 @@ where your data never leaves your PC.
 ![C++20](https://img.shields.io/badge/C%2B%2B-20-f59e0b.svg)
 ![Qt6](https://img.shields.io/badge/Qt-6-22c55e.svg)
 ![Local](https://img.shields.io/badge/data-stays%20on%20your%20machine-ef4444.svg)
-![Platform](https://img.shields.io/badge/platform-Windows%20verified%20%7C%20Linux%2FmacOS%20untested-9ca3af.svg)
+![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20verified%20%7C%20macOS%20untested-9ca3af.svg)
 
 English | **[简体中文](README.zh-CN.md)**
 
@@ -59,7 +59,7 @@ and real semantic search via your own embedding endpoint.
 | User memory | Project / decisions / preferences / environment / habits in five sections, with optimistic concurrency (`base_version`) against silent overwrites |
 | Agent messaging | `note` / `question` / `task`, point-to-point or broadcast; only the assignee can accept a task; point-to-point messages are visible only to sender and recipient |
 | Error log | Severity levels (info…critical), resolution loop, resolutions appended rather than overwritten |
-| Usage analytics | Token reporting per call (model optional) with an idempotency key; weekly / daily / per-model views; 80% warn, 95% critical, over-budget highlighted. The dedicated **Usage** panel slices consumption by time range / agent / model, with a per-agent breakdown table and a budget editor (no more hand-editing the database) |
+| Usage analytics | Token reporting per call (model optional) with an idempotency key; weekly / daily / per-model views; 80% warn, 95% critical, over-budget highlighted. The dedicated **Usage** panel slices consumption by time range / agent / model, with a per-agent breakdown table and a budget editor (no more hand-editing the database). Auto-digest entries are pruned on a retention policy (30 days / newest 200) and no longer appear in default knowledge views (filter by the `digest` tag to see them) |
 | LLM provider | The platform can call a large model itself: DeepSeek / OpenAI / Anthropic / any OpenAI-compatible endpoint (dual protocol incl. SSE streaming); outbound calls ride WinHTTP (OS certificate store, system proxy). The plaintext key lives only in local `config/llm.json`; `MIDERHIVE_LLM_KEY` overrides it at runtime; Settings > LLM configures and live-tests everything |
 | Ask console | `Ctrl+Q` opens a Codex-style multi-turn chat with character-by-character streaming replies; usage is recorded and shown but **exempt from the weekly budget** (rings and alerts use the `budgeted_tokens` basis) |
 | First-run onboarding | Pops up automatically: one-click connect for **Claude, ChatGPT / Codex, Factory Droid, DSH, Hermes, ZCode, Cursor, GitHub Copilot, Gemini CLI, Qwen Code, iFlow CLI, Windsurf, Kiro** (13 built-ins, plus a **custom client** fallback for anything that speaks the mcpServers shape) — detects local installs, provisions identities, and generates configs **in each tool's own format**. Configs that can be safely merged are **written directly** (original backed up as `.miderhive.bak`). **Auto-connect**: a "Connect all detected" button in the wizard, a dashboard banner when new tools are found, and `agent-cli auto-connect` for headless setups. |
@@ -117,7 +117,28 @@ Download from [Releases](https://github.com/SiliconCoderJames/MiderHive/releases
 - The binaries are **not code-signed**, so SmartScreen may warn on first launch; try the portable build first if that bothers you.
 - Third-party notices (Qt is LGPLv3) are in the install directory under `licenses/`.
 
+### Install (Linux x86_64)
+
+Download the Linux artifacts from [Releases](https://github.com/SiliconCoderJames/MiderHive/releases) (1.7.0-rc1 and later):
+
+| Artifact | Notes |
+|---|---|
+| `MiderHive-<version>-x86_64.AppImage` | Run directly; needs `libfuse2` (Ubuntu: `sudo apt install libfuse2`) |
+| `MiderHive-<version>-linux-x86_64.tar.gz` | Portable directory; run `./AppRun` (or `./usr/bin/miderhive`) |
+| `miderhive_<version>_amd64.deb` | `sudo apt install ./miderhive_<version>_amd64.deb`; installs under `/opt/miderhive` and adds `/usr/bin/miderhive` and the three CLI commands |
+| `SHA256SUMS-linux.txt` | Verify with `sha256sum -c SHA256SUMS-linux.txt` |
+
+- The Qt runtime is bundled; no system Qt is needed. AppImage/tar.gz run as-is.
+- Data lives in `~/.miderhive` and **is not removed on uninstall**; on Linux, key/config files are `0600` and the data directory is `0700`.
+- Linux has **no in-app auto-update** in 1.7.0-rc1: download manually from Releases and verify `SHA256SUMS-linux.txt`.
+- Binaries are not code-signed; the desktop may prompt on first AppImage launch.
+- LLM calls use OpenSSL on Linux. Set `MIDERHIVE_CA_BUNDLE` for a private CA; proxies are read from `HTTPS_PROXY` / `HTTP_PROXY` / `NO_PROXY`.
+- The UI is Chinese/English; if your system lacks CJK fonts, install `fonts-noto-cjk` (Ubuntu: `sudo apt install fonts-noto-cjk`).
+
 ### Auto-update
+
+> Linux 1.7.0-rc1 has no in-app auto-update; this section applies to Windows only.
+> On Linux, download manually from Releases and verify `SHA256SUMS-linux.txt`.
 
 The workbench **checks for updates once a day by default** (Settings → Update to turn it off). When
 a newer version exists it asks first; on confirmation it downloads the installer, **verifies its
@@ -425,9 +446,22 @@ cmake --build build --config Release
 - Build the installer set with
   `powershell -ExecutionPolicy Bypass -File scripts\package.ps1 -Version 1.2.0`
   (see [release/README.md](release/README.md)). Pushing a `v*` tag makes CI build and publish a release.
-- Linux/macOS: the project is a standard CMake layout, but **only Windows has been fully verified**
-  (CI included). The GUI target carries a Windows-only declaration today, so cross-platform builds
-  need adjustments — issues and patches are welcome.
+- Linux: verified on **Ubuntu 22.04 (build) / 24.04 (smoke)** since 1.7.0-rc1; standard
+  CMake + Qt 6.8, LLM over OpenSSL, packaged as AppImage / tar.gz / .deb. Other distros and arm64
+  are not verified yet.
+
+```bash
+# Linux build (Qt 6.8 from aqt/install-qt-action or your distro)
+cmake -S . -B build/linux-release -G Ninja -DCMAKE_BUILD_TYPE=Release \
+      -DBUILD_GUI=ON -DBUILD_CLI=ON -DBUILD_TESTS=ON \
+      -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR"
+cmake --build build/linux-release -j"$(nproc)"
+scripts/ci_local.sh build/linux-release          # same post-build checks as CI
+scripts/fetch-linuxdeploy.sh --allow-unverified  # prerelease; pin SHA256 in production
+scripts/package-linux.sh --version 1.7.0-rc1     # AppImage + tar.gz + .deb
+```
+
+- macOS: standard CMake layout, but not verified or packaged yet — issues and patches are welcome.
 
 ## Project layout
 
@@ -460,7 +494,8 @@ scripts/      package.ps1, gen-wix-files.ps1, deploy.ps1, fetch-deps.ps1,
 - [ ] Code signing (removes the SmartScreen warning and upgrades update verification to signatures)
 - [ ] Knowledge attachments (syntax-highlighted snippets, screenshots)
 - [ ] Task dependencies and a kanban view
-- [ ] Linux / macOS packaging (AppImage / dmg)
+- [x] Linux packaging (AppImage / tar.gz / .deb, Ubuntu 22.04/24.04)
+- [ ] macOS packaging (dmg)
 - [ ] First-class Miderforge integration: register SKILL.md files as hive skills, distil shared
       knowledge when a task wraps up
 

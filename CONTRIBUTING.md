@@ -12,8 +12,8 @@ If you are unsure whether something is a bug or just how the tool works, ask in
 - **Report a bug** → [bug report template](https://github.com/SiliconCoderJames/MiderHive/issues/new?template=bug_report.yml)
 - **Suggest a feature** → [feature request template](https://github.com/SiliconCoderJames/MiderHive/issues/new?template=feature_request.yml)
 - **Security issue** → privately, via [SECURITY.md](SECURITY.md) — never a public issue.
-- **Port it**: only Windows is verified today (CI included). Linux/macOS builds are a standard
-  CMake layout but the GUI target still carries a Windows-only declaration; patches are welcome.
+- **Port it**: Windows and Linux (Ubuntu 22.04/24.04) are verified in CI. macOS remains
+  unverified; patches for AppImage/dmg packaging and Linux desktop quirks are welcome.
 - **Docs & translations**: the README exists in [English](README.md) and
   [简体中文](README.zh-CN.md) — keep them in sync.
 
@@ -21,12 +21,14 @@ If you are unsure whether something is a bug or just how the tool works, ask in
 
 | Tool | Version | Notes |
 |---|---|---|
-| Windows | 10 or later, x64 | the only fully verified platform |
-| Visual Studio | 2022 or newer | "Desktop development with C++" workload |
-| Qt | 6.8.3 (`msvc2022_64`) | GUI only — core + CLI build without it |
+| Windows | 10 or later, x64 | verified platform |
+| Linux | Ubuntu 22.04 / 24.04 x86_64 | verified platform (CI + AppImage smoke) |
+| Visual Studio | 2022 or newer | Windows: "Desktop development with C++" workload |
+| Qt | 6.8.3 | GUI only — core + CLI build without it |
 | CMake | ≥ 3.25 | |
 | Python | 3.8+ | for `scripts/*.py` verification and packaging helpers |
-| PowerShell | 5.1+ | `scripts/*.ps1` |
+| PowerShell | 5.1+ | `scripts/*.ps1` (Windows) |
+| OpenSSL | 3.x (`libssl-dev`) | Linux LLM transport |
 
 ## Build
 
@@ -42,6 +44,27 @@ cmake --build build --config Release
 
 Outputs: `build\src\gui\Release\miderhive.exe` (workbench),
 `build\src\cli\Release\{platformd,agent-cli,miderhive-mcp}.exe`.
+
+### Linux (Ubuntu 22.04/24.04)
+
+```bash
+sudo apt install -y ninja-build libgl1-mesa-dev libxcb-cursor0 libxcb-xinerama0 \
+  libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-shape0 \
+  libxcb-xkb1 libxkbcommon-x11-0 libfontconfig1 libfreetype6 libssl-dev \
+  fonts-noto-cjk fonts-dejavu-core
+cmake -S . -B build/linux-release -G Ninja -DCMAKE_BUILD_TYPE=Release \
+      -DBUILD_GUI=ON -DBUILD_CLI=ON -DBUILD_TESTS=ON \
+      -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR"
+cmake --build build/linux-release -j"$(nproc)"
+ctest --test-dir build/linux-release --output-on-failure
+scripts/ci_local.sh build/linux-release
+```
+
+Outputs: `build/linux-release/src/gui/miderhive`,
+`build/linux-release/src/cli/{platformd,agent-cli,miderhive-mcp}`.
+
+Packaging: `scripts/fetch-linuxdeploy.sh --allow-unverified` then
+`scripts/package-linux.sh --version 1.7.0-rc1` (AppImage + tar.gz + .deb).
 
 - `-DBUILD_GUI=OFF` builds core + CLI without Qt.
 - Third-party dependencies (sqlite-vec, nlohmann/json, cpp-httplib) come from FetchContent. When

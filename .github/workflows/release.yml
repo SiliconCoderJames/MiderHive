@@ -180,3 +180,104 @@ jobs:
               --title "MiderHive $ver" --notes $notes --target $env:GITHUB_SHA @pre
             if ($LASTEXITCODE -ne 0) { throw "gh release create failed" }
           }
+
+  linux-release:
+    name: Build + package + publish (Linux x86_64)
+    needs: windows-release
+    runs-on: ubuntu-22.04
+    # Qt 安装 + 全量构建 + 单测 + AppImage/tar.gz/deb 打包 + 上传
+    timeout-minutes: 90
+    env:
+      PYTHONIOENCODING: utf-8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Qt 6.8.3
+        uses: jurplel/install-qt-action@48d3ad6db93f3627c8ee7a0454bc6f3744f7e730 # v4.3.1
+        with:
+          version: '6.8.3'
+          arch: linux_gcc_64
+          cache: true
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            ninja-build libgl1-mesa-dev libxcb-cursor0 libxcb-xinerama0 \
+            libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 \
+            libxcb-shape0 libxcb-xkb1 libxkbcommon-x11-0 libfontconfig1 \
+            libfreetype6 libssl-dev libglib2.0-0 libdbus-1-3 libegl1 fontconfig fonts-noto-cjk fonts-dejavu-core \
+            curl unzip desktop-file-utils libfuse2 patchelf file
+
+      - name: Resolve version
+        id: ver
+        shell: bash
+        run: |
+          v="${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}"
+          if [ -z "$v" ]; then echo "cannot resolve version" >&2; exit 1; fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "version_num=${v#v}" >> "$GITHUB_OUTPUT"
+          echo "release version: $v"
+
+      - name: Configure
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_GUI=ON -DBUILD_CLI=ON -DBUILD_TESTS=ON \
+            -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR" \
+            -DMIDERHIVE_VERSION="${{ steps.ver.outputs.version_num }}"
+
+      - name: Build
+        run: cmake --build build -j "$(nproc)"
+
+      - name: Unit tests
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Linux platformd smoke test
+        run: |
+          python3 scripts/linux_smoke_test.py \
+            --platformd build/src/cli/platformd \
+            --version "${{ steps.ver.outputs.version_num }}"
+
+      - name: Package (AppImage + tar.gz + deb)
+        run: |
+          scripts/fetch-linuxdeploy.sh --allow-unverified
+          scripts/package-linux.sh \
+            --version "${{ steps.ver.outputs.version_num }}" \
+            --build-dir build
+
+      - name: Show artifacts
+        run: ls -lh release
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: MiderHive-linux-x86_64
+          path: |
+            release/*.AppImage
+            release/*.tar.gz
+            release/*.deb
+            release/SHA256SUMS-linux.txt
+          if-no-files-found: error
+
+      - name: Publish GitHub Release assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          ver_raw="${{ steps.ver.outputs.version }}"
+          ver_raw="${ver_raw#v}"
+          tag="${{ steps.ver.outputs.version }}"
+          case "$tag" in v*) ;; *) tag="v$ver_raw" ;; esac
+          appimage="$(ls release/MiderHive-*.AppImage | head -n1)"
+          tarball="$(ls release/MiderHive-*-linux-x86_64.tar.gz | head -n1)"
+          deb="$(ls release/miderhive_*_amd64.deb | head -n1)"
+          sums="release/SHA256SUMS-linux.txt"
+          for f in "$appimage" "$tarball" "$deb" "$sums"; do
+            [ -f "$f" ] || { echo "missing artifact: $f" >&2; exit 1; }
+          done
+          # Windows job creates the Release; upload with --clobber so reruns of the
+          # same tag replace only the Linux assets.
+          gh release view "$tag" >/dev/null
+          gh release upload "$tag" "$appimage" "$tarball" "$deb" "$sums" --clobber

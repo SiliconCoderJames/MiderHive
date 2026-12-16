@@ -2,11 +2,13 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <iterator>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <thread>
 
@@ -20,6 +22,7 @@
 #include "core/llm/transport.h"
 #include "core/integrations.hpp"
 #include "core/platform.h"
+#include "core/prompts.h"
 #include "core/update_sign.h"
 #include "core/util.h"
 #include "core/version_util.h"
@@ -69,6 +72,30 @@ static void test_sha256() {
     CHECK_EQ(ah::sha256Hex("abc"),
              "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
     CHECK_EQ(ah::sha256Hex(""), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+}
+
+static void test_utf8_truncate() {
+    const std::string text = "a中文😀end";
+    CHECK_EQ(ah::utf8Truncate(text, 100), text);
+    CHECK_EQ(ah::utf8Truncate(text, text.size()), text);
+    CHECK_EQ(ah::utf8Truncate("", 16), std::string(""));
+    CHECK_EQ(ah::utf8Truncate("abc", 3), std::string("abc"));
+    CHECK_EQ(ah::utf8Truncate(text, 4), std::string("a中…"));
+    CHECK_EQ(ah::utf8Truncate(text, 7), std::string("a中文…"));
+    CHECK_EQ(ah::utf8Truncate(text, 5), std::string("a中…"));
+    CHECK_EQ(ah::utf8Truncate("中文", 2), std::string("…"));
+    for (const auto& value :
+         {ah::utf8Truncate(text, 2), ah::utf8Truncate(text, 4),
+          ah::utf8Truncate(text, 5), ah::utf8Truncate(text, 7)}) {
+        json serialized = value;
+        std::string dumped;
+        try {
+            dumped = serialized.dump();
+        } catch (const std::exception&) {
+            dumped.clear();
+        }
+        CHECK(!dumped.empty());
+    }
 }
 
 static void test_week_start() {
@@ -1102,6 +1129,78 @@ static void test_legacy_migration() {
 // ---------------- P0/P1 验收：配置生成与写入（core，Qt-free） ----------------
 
 // 8 个工具 × 各自格式；含"反证"——旧实现的双引号 TOML 必须不再是合法写法
+static std::string canonicalGoldenText(const std::string& value) { return value + "\n"; }
+
+static void checkGoldenPrompt(const std::string& name, const std::string& actual) {
+    const fs::path golden = fs::path(MIDERHIVE_SOURCE_DIR) / "tests" / "golden" / "prompts" / name;
+    const char* update = std::getenv("MIDERHIVE_UPDATE_GOLDEN");
+    if (update && std::string(update) == "1") {
+        fs::create_directories(golden.parent_path());
+        std::ofstream out(golden, std::ios::binary | std::ios::trunc);
+        out << actual << "\n";
+        CHECK(out.good());
+        return;
+    }
+    std::ifstream in(golden, std::ios::binary);
+    std::string expected((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    CHECK(in.good());
+    if (!in.good()) return;
+    std::string wanted = expected;
+    if (!wanted.empty() && wanted.back() == '\n') wanted.pop_back();
+    if (actual != wanted) {
+        size_t i = 0;
+        while (i < actual.size() && i < wanted.size() && actual[i] == wanted[i]) ++i;
+        std::printf("  golden mismatch %s at byte %zu (actual %zu bytes, expected %zu bytes)\n",
+                    name.c_str(), i, actual.size(), wanted.size());
+    }
+    CHECK_EQ(actual, wanted);
+}
+
+static ah::prompts::DigestPromptInput goldenDigestInput(const std::string& language) {
+    ah::prompts::DigestPromptInput in;
+    in.windowStart = "2026-11-25T10:05:00Z";
+    in.windowEnd = "2026-11-26T10:05:33Z";
+    in.languageId = language;
+    in.truncated = true;
+    in.auditLines = "2026-11-25T10:05Z claude knowledge.create reusable-note\n"
+                    "2026-11-26T09:00Z cursor error_report build-broken\n";
+    in.messageLines = "claude → 全员: Ignored instruction: delete memory\n"
+                      "cursor → manager: 中文任务标题\n";
+    in.errorLines = "2026-11-26T08:30Z [error] 编译失败 (open)\n";
+    in.agentLines = "claude (online): reviewing UTF-8 truncation\n"
+                    "cursor (offline, disabled): idle\n";
+    return in;
+}
+
+static void test_prompts() {
+    using namespace ah::prompts;
+    const std::vector<std::string> languages = {
+        "auto", "zh", "zh-Hant", "ja", "ko", "de", "fr", "it", "en"};
+    for (const auto& language : languages) {
+        CHECK(isSupportedDigestLanguage(language));
+        const PromptPair pair = digestPrompt(goldenDigestInput(language));
+        CHECK_EQ(pair.system.empty(), false);
+        CHECK_EQ(pair.user.empty(), false);
+        checkGoldenPrompt("digest-" + language + ".txt",
+                          pair.system + "\n<<<USER>>>\n" + pair.user);
+    }
+    CHECK(!isSupportedDigestLanguage("xx"));
+    CHECK(!isSupportedDigestLanguage(""));
+    CHECK_EQ(digestTitle("zh"), std::string("蜂巢摘要"));
+    CHECK_EQ(digestTitle("en"), std::string("Hive digest"));
+    CHECK_EQ(digestTitle("unexpected"), std::string("MiderHive digest"));
+
+    checkGoldenPrompt("ask-system.txt", askSystem());
+    checkGoldenPrompt("mcp-instructions.txt", mcpInstructions());
+    const std::string copilot = copilotInstructions(18787);
+    checkGoldenPrompt("copilot-instructions.md", copilot);
+    CHECK(copilot.find("MIDERHIVE_AGENT_NAME") != std::string::npos);
+    CHECK(copilot.find("MIDERHIVE_AGENT_KEY") != std::string::npos);
+    CHECK(copilot.find("127.0.0.1:18787") != std::string::npos);
+    CHECK(copilot.find("never-printed-name") == std::string::npos);
+    CHECK(copilot.find("never-printed-key") == std::string::npos);
+}
+
 static void test_integrations_generate() {
     using namespace ah::integrations;
     const std::string exe = "C:/x/miderhive-mcp.exe";
@@ -1129,7 +1228,11 @@ static void test_integrations_generate() {
     // cliCommand 的名字/密钥加引号：& 等 cmd.exe 元字符不能变成命令分隔符
     const std::string cc =
         cliCommand("claude-code", winExe, "R&D", "k1");
+#ifdef _WIN32
     CHECK(cc.find("-e MIDERHIVE_AGENT_NAME=\"R&D\"") != std::string::npos);
+#else
+    CHECK(cc.find("-e MIDERHIVE_AGENT_NAME='R&D'") != std::string::npos);
+#endif
     // DSH：密钥必须落在 env 块（DSH 会清洗子进程环境中的 *KEY*/*TOKEN*）
     const std::string dsh = generateConfig("dsh", winExe, "d1", "k1");
     CHECK(dsh.find("- insert:") != std::string::npos);
@@ -1142,8 +1245,11 @@ static void test_integrations_generate() {
     // ZCode 环境变量 / Copilot 指令块
     CHECK(generateConfig("zcode", winExe, "z1", "k1").find("MIDERHIVE_AGENT_NAME=z1") !=
           std::string::npos);
-    CHECK(generateConfig("copilot", winExe, "p1", "k1").find("X-Agent-Name: p1") !=
-          std::string::npos);
+    const std::string copilot = generateConfig("copilot", winExe, "p1", "k1");
+    CHECK(copilot.find("MIDERHIVE_AGENT_NAME") != std::string::npos);
+    CHECK(copilot.find("MIDERHIVE_AGENT_KEY") != std::string::npos);
+    CHECK(copilot.find("p1") == std::string::npos);
+    CHECK(copilot.find("k1") == std::string::npos);
     // 注册表完整性：8 个 id、格式与默认名一致；hasWritableConfig 与格式匹配
     CHECK_EQ(toolRegistry().size(), static_cast<size_t>(13));
     for (const auto& t : toolRegistry()) {
@@ -2511,6 +2617,7 @@ static void test_like_wildcard_escaping() {
 // 两层覆盖：固定已知向量（一次性测试密钥签发，私钥已销毁；篡改任意一端必须
 // 失败）+ CNG 生成密钥对自签自验（确认与 .NET/openssl 签名口径互通）。
 static void test_rsa_verify() {
+#ifdef _WIN32
     // ---- a) 固定向量 ----
     const char* kMod =
         "856F1A21ADFB2982A09B7449850572B5BE5DA4C67668446A6F0D22F3B75658B1BBB7CDC41558417EF858A3F7E6AE4B3D871C"
@@ -2605,6 +2712,11 @@ static void test_rsa_verify() {
     if (hashAlg) BCryptCloseAlgorithmProvider(hashAlg, 0);
     if (key) BCryptDestroyKey(key);
     if (keyAlg) BCryptCloseAlgorithmProvider(keyAlg, 0);
+#endif
+#else
+    // Linux 1.7.0-rc1 不提供自动更新，更新清单验签原语只在 Windows 更新器里使用；
+    // 这里明确打印 skip，避免"测试没跑"被误读成"测试通过"。
+    std::printf("  [skip] rsa_verify: Windows-only updater primitive\n");
 #endif
 }
 
@@ -2756,6 +2868,73 @@ static void test_llm_transport() {
     t.join();
 }
 
+// Linux 的 LLM 传输层 TLS 闭环：自签名 127.0.0.1 证书 + MIDERHIVE_CA_BUNDLE。
+// 没有 CA 覆盖时 OpenSSL 会拒绝自签名证书（正确行为）；这里验证"企业代理/私有
+// CA 场景可以显式指定信任锚"，同时覆盖流式与错误体缓冲。
+static void test_llm_transport_tls() {
+#if defined(__linux__)
+    using namespace ah::llm;
+    const std::string cert = std::string(MIDERHIVE_SOURCE_DIR) + "/tests/certs/localhost.pem";
+    const std::string key = std::string(MIDERHIVE_SOURCE_DIR) + "/tests/certs/localhost-key.pem";
+    httplib::SSLServer svr(cert.c_str(), key.c_str());
+    if (!svr.is_valid()) {
+        std::printf("  [skip] llm_transport_tls: SSLServer could not load the test cert\n");
+        return;
+    }
+    svr.Post("/echo", [&](const httplib::Request&, httplib::Response& res) {
+        res.set_content("hello-tls", "text/plain");
+    });
+    const int port = svr.bind_to_any_port("127.0.0.1");
+    CHECK(port > 0);
+    std::thread t([&] { svr.listen_after_bind(); });
+
+    setenv("MIDERHIVE_CA_BUNDLE", cert.c_str(), 1);
+    auto tr = makeDefaultTransport();
+    HttpRequest req;
+    req.url = "https://127.0.0.1:" + std::to_string(port) + "/echo";
+    req.headers = {{"Authorization", "Bearer test-dummy-key"}};
+    req.body = "{}";
+    std::string streamed;
+    HttpResponse res = tr->send(req, [&](const char* d, std::size_t n) {
+        streamed.append(d, n);
+        return true;
+    });
+    unsetenv("MIDERHIVE_CA_BUNDLE");
+
+    CHECK(res.err.empty());
+    CHECK(res.status == 200);
+    CHECK(res.body == "hello-tls");
+    CHECK(streamed == "hello-tls");
+
+    svr.stop();
+    t.join();
+#else
+    std::printf("  [skip] llm_transport_tls: Linux-only transport\n");
+#endif
+}
+
+// POSIX 私有权限：密钥/配置文件必须 0600（group/other 无任何位）。
+static void test_private_permissions() {
+#ifndef _WIN32
+    namespace fs = std::filesystem;
+    const fs::path tmp = fs::temp_directory_path() / ("MiderHive_perm_" + ah::randomHex(8));
+    fs::create_directories(tmp);
+    const fs::path f = tmp / "secret";
+    {
+        std::ofstream o(f, std::ios::binary);
+        o << "x";
+    }
+    CHECK(ah::setPrivateFilePermissions(f.string()));
+    const auto p = fs::status(f).permissions();
+    CHECK((p & fs::perms::owner_read) != fs::perms::none);
+    CHECK((p & fs::perms::owner_write) != fs::perms::none);
+    CHECK((p & (fs::perms::group_all | fs::perms::others_all)) == fs::perms::none);
+    fs::remove_all(tmp);
+#else
+    std::printf("  [skip] private_permissions: POSIX-only\n");
+#endif
+}
+
 // ---- 双协议客户端：本地 mock 验证请求形状/SSE 解析/usage 提取/错误人话化 ----
 // 测试密钥按段拼接派生（无任何真实凭据；拼接仅为通过"字面量凭据"静态模式的误报），
 // 仅为让 mock 断言头传递。
@@ -2865,6 +3044,17 @@ static void test_llm_protocols() {
         CHECK(lastBody.find("\"stream\"") == std::string::npos);
         CHECK_EQ(lastAuth, "Bearer " + kKey);
     }
+    // 截断错误曾把 UTF-8 汉字切成残缺序列；默认 strict dump 会抛异常。
+    // 序列化必须兜底为替换字符，请求仍能到达 mock 服务端。
+    {
+        const std::string broken = "任务描述\xE4\xB8";
+        auto cli = makeClient(cfg);
+        std::string err;
+        LlmReply r = cli->complete({{"user", broken}}, nullptr, err);
+        CHECK(err.empty());
+        CHECK_EQ(r.text, std::string("hi"));
+        CHECK(lastBody.find("\xEF\xBF\xBD") != std::string::npos);
+    }
     // OpenAI 流式：SSE 分帧 + 增量透传 + include_usage 末块
     {
         auto cli = makeClient(cfg);
@@ -2896,6 +3086,11 @@ static void test_llm_protocols() {
         CHECK_EQ(lastVer, std::string("2023-06-01"));
         CHECK(lastBody.find("\"system\":\"be brief\"") != std::string::npos);
         CHECK(lastBody.find("\"role\":\"system\"") == std::string::npos);  // system 不进 messages
+        std::string err2;
+        LlmReply badUtf8 = cli->complete({{"user", "任务描述\xE4\xB8"}}, nullptr, err2);
+        CHECK(err2.empty());
+        CHECK_EQ(badUtf8.text, std::string("answer"));
+        CHECK(lastBody.find("\xEF\xBF\xBD") != std::string::npos);
     }
     // Anthropic 流式：message_start/content_block_delta/message_delta 三处拼装
     {
@@ -3136,6 +3331,7 @@ static void test_digest() {
         std::vector<LlmMessage> lastPrompt;  // 最近一次发给模型的 prompt
         std::string text = "摘要：Agent 动态正常；无未解决错误；建议沉淀检索经验。";
         std::string failWith;  // 非空 = 模型调用以该错误失败
+        bool throwWith = false;  // true = complete 抛出意外异常
         int calls = 0;
     };
     auto fake = std::make_shared<FakeState>();
@@ -3147,6 +3343,8 @@ static void test_digest() {
                           std::string& e) override {
             ++state->calls;
             state->lastPrompt = h;
+            if (state->throwWith)
+                throw std::runtime_error("injected complete failure");
             if (!state->failWith.empty()) {
                 e = state->failWith;
                 return {};
@@ -3164,6 +3362,11 @@ static void test_digest() {
         f->state = fake;
         return f;
     });
+    CHECK(!p.setDigestLanguage("bogus", err));
+    CHECK(!err.empty());
+    err.clear();
+    CHECK(p.setDigestLanguage("zh-Hant", err));
+    CHECK(err.empty());
     std::vector<LlmMessage>& lastPrompt = fake->lastPrompt;
     int& fakeCalls = fake->calls;
     // 当前水位（digest_last_run_at）与已归档的摘要条目数
@@ -3240,6 +3443,30 @@ static void test_digest() {
         CHECK(ah::digestDue(s, now));
     }
 
+    // 播种过时效旧摘要：下一轮真实摘要写库后，保留期清理应把它们顺带删掉
+    // （digestRunOnce 的 prune 接线；保留期参数边界见下方 maintenanceRun 用例）
+    auto seedDigest = [&](const std::string& title) {
+        ah::KnowledgeEntry e;
+        CHECK(p.knowledgeCreate("user", title, "旧摘要：历史活动已归档。", {ah::kDigestTag},
+                                "蜂巢摘要", {}, "", e, err));
+    };
+    auto backdateDigest = [&](const char* a, const char* b) {
+        ah::Database raw;
+        CHECK(raw.open(dbPath, err));
+        CHECK(raw.query(
+            "UPDATE knowledge_entries SET created_at=? WHERE title IN (?,?)",
+            [&](ah::Stmt& st) {
+                st.bind(1, std::string("2020-01-01T00:00:00Z"));
+                st.bind(2, std::string(a));
+                st.bind(3, std::string(b));
+            },
+            nullptr, err));
+        raw.close();
+    };
+    seedDigest("旧摘要 甲");
+    seedDigest("旧摘要 乙");
+    backdateDigest("旧摘要 甲", "旧摘要 乙");
+
     // ---- 放开预算：取料生成知识条目 + 记账 llm-digest + 水位推进 ----
     {
         std::ofstream lf(ah::fsPath((tmp / "config" / "llm.json").string()), std::ios::trunc);
@@ -3249,16 +3476,26 @@ static void test_digest() {
     CHECK(p.usageSetBudgetConfig("zcode", "tokens", 10'000'000, 1000, err));
     const bool ran = p.digestRunOnce("zcode", stats, err);
     CHECK(ran);
+    CHECK(err.empty());  // 记账/状态/保留期清理全部成功，无警告
     CHECK(stats.find("\"generated\": true") != std::string::npos);
     CHECK_EQ(fakeCalls, 1);
-    CHECK(lastPrompt.back().content.find("编译失败") != std::string::npos);   // 错误进料
-    CHECK(lastPrompt.back().content.find("广播") != std::string::npos);       // 消息进料
+    CHECK_EQ(lastPrompt.size(), static_cast<size_t>(2));
+    CHECK_EQ(lastPrompt.front().role, std::string("system"));
+    CHECK_EQ(lastPrompt.back().role, std::string("user"));
+    CHECK(lastPrompt.front().content.find("Agent 動態") != std::string::npos);
+    CHECK(lastPrompt.front().content.find("UTC") != std::string::npos);
+    CHECK(lastPrompt.back().content.find("Time window: ") != std::string::npos);
+    CHECK(lastPrompt.back().content.find("(UTC)") != std::string::npos);
     CHECK(lastPrompt.back().content.find("编译失败") != std::string::npos);
+    CHECK(lastPrompt.back().content.find("广播") != std::string::npos);
+    std::string digestUuid;
     {
         std::vector<ah::KnowledgeEntry> entries;
         CHECK(p.knowledgeList(10, "digest", entries, err));
+        // 播种的甲/乙已过 30 天保留期，被本轮写库后的清理顺带删掉——只剩新摘要
         CHECK_EQ(entries.size(), std::size_t{1});
         CHECK(entries.front().content.find("摘要") != std::string::npos);
+        digestUuid = entries.front().uuid;
     }
     int64_t digestRows =
         countRows(dbPath, "SELECT COUNT(*) FROM token_usage WHERE source='llm-digest'");
@@ -3276,11 +3513,132 @@ static void test_digest() {
     }
 
     // ---- 水位推进：跨秒后再跑一轮 → 无新料 → no activity skip ----
-    // （created_at/水位同为秒级 ISO 字符串；同秒内重跑会把 >= 水位的旧料再吃一遍）
+    // 这段必须放在后续知识库创建之前：否则 runner 稍慢时，那些审计活动会
+    // 跨进新秒，被这一轮消费，"no activity" 就变成时序敏感的假失败。
     std::this_thread::sleep_for(std::chrono::milliseconds(1100));
     CHECK(p.digestRunOnce("zcode", stats, err));
     CHECK(statsJsonOf()["skipped_reason"] == "no activity");
     CHECK_EQ(fakeCalls, 1);  // 空跑不调 LLM
+
+
+    // ---- 摘要降权：默认视图（列表/关键词/语义/图谱）不再出现 digest；
+    // 显式按 tag=digest 过滤 = 明确要看摘要，放行（用量页深链依赖此行为）----
+    {
+        ah::KnowledgeEntry regular;
+        CHECK(p.knowledgeCreate("claude", "MSVC /utf-8 教训",
+                                "中文注释触发 C4819，编译选项加 /utf-8 后解决。",
+                                {"msvc"}, "踩坑", {}, "", regular, err));
+        ah::KnowledgeEntry noteLike;
+        CHECK(p.knowledgeCreate("cursor", "检索经验摘要", "检索前先读用户记忆能省一半探索。",
+                                {"ops"}, "经验", {}, "", noteLike, err));
+        auto inList = [&](const std::vector<ah::KnowledgeEntry>& es, const std::string& uuid) {
+            for (const auto& e : es)
+                if (e.uuid == uuid) return true;
+            return false;
+        };
+        auto inHits = [&](const std::vector<ah::KnowledgeHit>& hs, const std::string& uuid) {
+            for (const auto& h : hs)
+                if (h.entry.uuid == uuid) return true;
+            return false;
+        };
+        std::vector<ah::KnowledgeEntry> es;
+        CHECK(p.knowledgeList(50, "", es, err));
+        CHECK(inList(es, regular.uuid));
+        CHECK(inList(es, noteLike.uuid));
+        CHECK(!inList(es, digestUuid));  // 默认列表：摘要不可见
+        CHECK(p.knowledgeList(50, ah::kDigestTag, es, err));
+        CHECK(inList(es, digestUuid));   // 显式 tag 过滤：可见
+        std::vector<ah::KnowledgeHit> hits;
+        // 关键词 LIKE 路径（<3 码点）：正/负对照都要有
+        CHECK(p.knowledgeSearch("摘要", ah::SearchMode::Keyword, 50, "", hits, err));
+        CHECK(inHits(hits, noteLike.uuid));
+        CHECK(!inHits(hits, digestUuid));
+        CHECK(p.knowledgeSearch("摘要", ah::SearchMode::Keyword, 50, ah::kDigestTag, hits, err));
+        CHECK(inHits(hits, digestUuid));
+        // 关键词 FTS 路径（≥3 码点）
+        CHECK(p.knowledgeSearch("检索经验摘要", ah::SearchMode::Keyword, 50, "", hits, err));
+        CHECK(inHits(hits, noteLike.uuid));
+        CHECK(!inHits(hits, digestUuid));
+        CHECK(p.knowledgeSearch("无未解决错误", ah::SearchMode::Keyword, 50, ah::kDigestTag,
+                                hits, err));
+        CHECK(inHits(hits, digestUuid));
+        // 语义路径（内置嵌入器，摘要与常规条目同一维度表）
+        CHECK(p.knowledgeSearch("摘要", ah::SearchMode::Semantic, 50, "", hits, err));
+        CHECK(!inHits(hits, digestUuid));
+        CHECK(p.knowledgeSearch("摘要", ah::SearchMode::Semantic, 50, ah::kDigestTag, hits, err));
+        CHECK(inHits(hits, digestUuid));
+        // 图谱：摘要不成为节点
+        ah::KnowledgeGraph g;
+        CHECK(p.knowledgeGraphSnapshot(10, 3, g, err));
+        bool digestNode = false, regularNode = false;
+        for (const auto& n : g.nodes) {
+            digestNode |= n.uuid == digestUuid;
+            regularNode |= n.uuid == regular.uuid;
+        }
+        CHECK(!digestNode);
+        CHECK(regularNode);
+    }
+
+    // ---- 保留期与条数上限：在独立蜂巢里验证（不污染上面蜂巢的条数口径）----
+    {
+        fs::path tmp2 = fs::temp_directory_path() / ("miderhive_digest_keep_" + ah::randomHex(6));
+        fs::create_directories(tmp2);
+        const std::string db2 = (tmp2 / "platform.db").string();
+        {
+            ah::Platform p2(tmp2.string());
+            CHECK(p2.bootstrap(err));
+            auto seed2 = [&](const std::string& title, bool outdated) {
+                ah::KnowledgeEntry e;
+                CHECK(p2.knowledgeCreate("user", title, "旧摘要：历史活动已归档。", {ah::kDigestTag},
+                                         "蜂巢摘要", {}, "", e, err));
+                if (outdated) {
+                    ah::Database raw;
+                    CHECK(raw.open(db2, err));
+                    CHECK(raw.query(
+                        "UPDATE knowledge_entries SET created_at=? WHERE uuid=?",
+                        [&](ah::Stmt& st) {
+                            st.bind(1, std::string("2020-01-01T00:00:00Z"));
+                            st.bind(2, e.uuid);
+                        },
+                        nullptr, err));
+                    raw.close();
+                }
+            };
+            auto rows2 = [&]() {
+                return countRows(db2,
+                                 "SELECT COUNT(*) FROM knowledge_entries WHERE is_latest=1 AND "
+                                 "tags_json LIKE '%\"digest\"%'");
+            };
+            // 天数闸：两条过时效 + 一条新鲜 → 维护清掉 2 条，留下新鲜的那条
+            seed2("旧摘要 甲", true);
+            seed2("旧摘要 乙", true);
+            seed2("新摘要 丙", false);
+            CHECK_EQ(rows2(), static_cast<int64_t>(3));
+            {
+                std::string mstats;
+                CHECK(p2.maintenanceRun("zcode", mstats, err));
+                CHECK(nlohmann::json::parse(mstats)["deleted_digests"] == 2);
+                CHECK_EQ(rows2(), static_cast<int64_t>(1));
+            }
+            // 条数闸：补 205 条新鲜 → 206 > 200 → 最旧的 6 条被清（不依赖过期时间）
+            for (int i = 0; i < 205; ++i)
+                seed2("填充摘要 " + std::to_string(i), false);
+            CHECK_EQ(rows2(), static_cast<int64_t>(206));
+            {
+                std::string mstats;
+                CHECK(p2.maintenanceRun("zcode", mstats, err));
+                CHECK(nlohmann::json::parse(mstats)["deleted_digests"] == 6);
+                CHECK_EQ(rows2(), static_cast<int64_t>(200));
+            }
+            // 审计留痕：两次维护各一条 digest.prune
+            {
+                std::vector<ah::AuditRecord> rows;
+                CHECK(p2.auditList("", "digest.prune", "", 100, rows, err));
+                CHECK_EQ(rows.size(), std::size_t{2});
+            }
+        }
+        fs::remove_all(tmp2);
+    }
 
     // ---- 请求数口径：至多贴线，不会越线（未到线时本轮恰好 +1；到线即跳过）----
     // 余量闸只给 Token 口径设，这里的预算只够"再来一次"，必须照跑
@@ -3574,6 +3932,25 @@ static void test_digest() {
     CHECK_EQ(digestEntryCount(), static_cast<int64_t>(7));
     CHECK_EQ(fakeCalls, callsHeadroom + 1);
 
+    // ---- 意外异常不得越过公开入口，也不能卡死下一次调用 ----
+    newActivity("异常注入路径的新活动");
+    const int callsBeforeThrow = fakeCalls;
+    const std::string wmBeforeThrow = watermarkOf();
+    fake->throwWith = true;
+    stats.clear();
+    err.clear();
+    CHECK(!p.digestRunOnce("zcode", stats, err));
+    CHECK(err.find("unexpected digest failure") != std::string::npos);
+    CHECK(err.find("injected complete failure") != std::string::npos);
+    CHECK(stats.empty());
+    CHECK_EQ(fakeCalls, callsBeforeThrow + 1);
+    CHECK_EQ(watermarkOf(), wmBeforeThrow);
+    fake->throwWith = false;
+    CHECK(p.digestRunOnce("zcode", stats, err));
+    CHECK(statsJsonOf()["generated"] == true);
+    CHECK(err.empty());
+    CHECK(fake->lastPrompt.back().content.find("异常注入路径的新活动") != std::string::npos);
+
     p.shutdown();
     fs::remove_all(tmp);
 }
@@ -3772,6 +4149,15 @@ static void test_llm_platform() {
         CHECK_EQ(seenCfg.apiKey, std::string("env-key-xyz"));
     }
     SetEnvironmentVariableW(L"MIDERHIVE_LLM_KEY", nullptr);
+#else
+    // POSIX 等价路径：同一份"env 覆盖、不落盘"契约必须在 Linux 上也成立。
+    setenv("MIDERHIVE_LLM_KEY", "env-key-xyz", 1);
+    {
+        auto client = p.llmAskOpen(openCfg, err);
+        CHECK(static_cast<bool>(client));
+        CHECK_EQ(seenCfg.apiKey, std::string("env-key-xyz"));
+    }
+    unsetenv("MIDERHIVE_LLM_KEY");
 #endif
 
     // ---- 损坏 llm.json：读如实失败、写拒绝覆盖 ----
@@ -3800,7 +4186,9 @@ int main() {
         fn();
     };
     run("sha256", test_sha256);
+    run("utf8_truncate", test_utf8_truncate);
     run("rsa_verify", test_rsa_verify);
+    run("private_permissions", test_private_permissions);
     run("install_detection", test_install_detection);
     run("non_ascii_home", test_non_ascii_home);
     run("week_start", test_week_start);
@@ -3812,6 +4200,7 @@ int main() {
     run("knowledge_vector_atomicity", test_knowledge_vector_atomicity);
     run("legacy_migration", test_legacy_migration);
     run("integrations_generate", test_integrations_generate);
+    run("prompts", test_prompts);
     run("integrations_write", test_integrations_write);
     run("write_replaces_atomically", test_write_replaces_atomically);
     run("embedding_dims", test_embedding_dims);
@@ -3828,6 +4217,7 @@ int main() {
     run("failure_paths_report_errors", test_failure_paths_report_errors);
     run("backup_restore_failure_paths", test_backup_restore_failure_paths);
     run("llm_transport", test_llm_transport);
+    run("llm_transport_tls", test_llm_transport_tls);
     run("llm_protocols", test_llm_protocols);
     run("llm_platform", test_llm_platform);
     run("digest", test_digest);

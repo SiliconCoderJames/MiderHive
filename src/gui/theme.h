@@ -12,6 +12,7 @@
 #include <QRegularExpression>
 #include <QSettings>
 #include <QString>
+#include <QStringList>
 #include <functional>
 #include <utility>
 #include <vector>
@@ -142,7 +143,24 @@ inline QColor selText() { return theme().selText; }
 
 inline QString mono() { return QString(theme().mono); }
 inline QString sans() {
-    return QStringLiteral("Segoe UI Variable Text, Segoe UI, Microsoft YaHei UI");
+#ifdef Q_OS_WIN
+    return QStringLiteral("Segoe UI Variable Text, Segoe UI, Microsoft YaHei UI, sans-serif");
+#else
+    // Linux 没有Segoe UI/YaHei；CJK 字体缺失时界面会变成方块。优先 Noto/思源/
+    // 文泉驿，再退到通用 sans-serif（fontconfig 会按语言回退）。
+    return QStringLiteral(
+        "Noto Sans CJK SC, Source Han Sans SC, WenQuanYi Micro Hei, Noto Sans, "
+        "DejaVu Sans, sans-serif");
+#endif
+}
+inline QStringList sansFamilies() {
+    QStringList out;
+    for (const QString& part : sans().split(',')) {
+        const QString s = part.trimmed();
+        if (!s.isEmpty() && s != "sans-serif") out << s;
+    }
+    out << "sans-serif";
+    return out;
 }
 
 // 用量占比 → 颜色（预算临近渐变：<80% 强调色，<95% 警告，其余危险）
@@ -178,6 +196,7 @@ inline QString th(QString s) {
         {"muted", t.muted.name()},
         {"seltext", t.selText.name()},
         {"mono", t.mono},
+        {"sans", sans()},
         {"selbg", QString("rgba(%1,%2,%3,40)")
                       .arg(t.accent.red())
                       .arg(t.accent.green())

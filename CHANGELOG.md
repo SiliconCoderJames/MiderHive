@@ -22,9 +22,88 @@ join the hive over HTTP or MCP.
 > `%USERPROFILE%\.miderhive`). The old `AGENTHIVE_*` / `ZCODE_*` names and the old data
 > directory are recognised and migrated automatically.
 
-## [Unreleased]
+## [1.7.0-rc1] - 2026-12-15
+
+### Added
+- **Linux x86_64 release.** First official Linux build, packaged as AppImage, portable
+  `tar.gz` and `.deb`. The Linux CI job builds with Ninja + Qt 6.8.3 on Ubuntu 22.04, runs the
+  unit/integration/MCP/GUI checks, packages the artifacts, and smoke-tests the AppImage on
+  Ubuntu 24.04.
+- **OpenSSL-backed LLM transport on Linux.** `HttplibTransport` reuses the vendored
+  cpp-httplib client with `CPPHTTPLIB_OPENSSL_SUPPORT`: streaming `ContentReceiver`, hard
+  cancellation via `Client::stop()`, connect/read/write timeouts, `HTTPS_PROXY`/`HTTP_PROXY`/
+  `ALL_PROXY` with `NO_PROXY`, basic proxy auth, and `MIDERHIVE_CA_BUNDLE` for private CAs.
+  Windows continues to use WinHTTP; macOS remains a stub.
+- **Linux connect-wizard paths.** The agent connect wizard and `agent-cli auto-connect` now
+  resolve `~/.config`, `~/.local/share`, `~/.codex`, `~/.cursor`, `~/.claude` and the other
+  tool-specific Linux locations instead of reading empty `%APPDATA%`/`%USERPROFILE%`
+  variables. Claude Desktop is treated as unavailable on Linux and Claude Code keeps using the
+  project-root `.mcp.json`.
+- **Linux packaging tooling.** `scripts/fetch-deps.sh`, `scripts/fetch-linuxdeploy.sh`,
+  `scripts/package-linux.sh`, `scripts/ci_local.sh`, `scripts/linux_smoke_test.py` and
+  `scripts/appimage_smoke.py`; `packaging/linux/` adds the `.desktop` file, 256×256 icon and
+  an example systemd user unit.
+- **Linux CI/release jobs.** `linux-build-test` (Ubuntu 22.04) and `linux-smoke-24-04`
+  (Ubuntu 24.04) in `ci.yml`; `linux-release` in `release.yml` uploads AppImage/tar.gz/deb and
+  `SHA256SUMS-linux.txt` to the same GitHub Release as the Windows assets.
+- **Central prompt governance** - digest, Ask Console, MCP instructions and the Copilot
+  instruction block now come from one Qt-free `ah::prompts` module, guarded by byte-level
+  golden files. Digest prompts use separate system/user messages, declare the UTC window,
+  order records oldest-to-newest, disclose truncation, and resist instructions embedded in
+  records. Ask Console sends a default system prompt that states its no-tools boundary.
+- **Localized digest language** - the workbench syncs UI language into `digest_language`;
+  localized titles and section names are available for all eight UI languages, while CLI /
+  HTTP callers default to auto language detection. Prompt goldens can only be updated with
+  `MIDERHIVE_UPDATE_GOLDEN=1`.
+- **Digest retention** - auto-digest entries no longer accumulate forever: whenever a new
+  digest is written (and on every maintenance run), digest entries older than **30 days**
+  and everything beyond the newest **200** are deleted, vectors included, in one audited
+  transaction (`digest.prune`). `POST /api/maintenance` stats now include `deleted_digests`.
+- `ui_shots` (`src/harness/shots_main.cpp`), a screenshot workbench for docs and design work.
+  `pages` captures the whole window (system title bar included) of every panel on the real
+  desktop without stealing focus, pressing itself to the bottom of the Z-order, clearing hover
+  state, and keeping all interface settings in an INI inside the data directory (the real
+  registry is untouched). `dialogs` walks every dialog and menu offscreen and runs layout
+  checks (widget clipped by the dialog, label text cut off, destructive button as default,
+  no focus target, cramped multi-line editors). `--demo` seeds a coherent demo data set
+  in-process: 14 days of per-agent usage, budget derived to ~48 %, knowledge, memory in all
+  five sections, skills with invocation heat, conversations including an over-preview-length
+  note, and errors. Not a CI gate; data comes from the caller otherwise.
+- Harness rules: every nav item must have an icon, the language button must show a readable
+  name, and in the graph scenes every node (with its title) must stay inside the canvas —
+  the chrome lives outside the per-panel snapshots, which is exactly why the defects above
+  survived two screen-by-screen reviews of the panels.
+
+### Changed
+- **CMake is platform-clean.** `miderhive_add_version_resource()` is a no-op outside Windows,
+  `app.rc`/`WIN32` are Windows-only, and Linux gets an install rule for the workbench.
+- **Linux fonts.** The QSS and application font stack now prefer Noto Sans CJK / Source Han
+  Sans / WenQuanYi Micro Hei / DejaVu Sans instead of hardcoding Segoe UI/YaHei.
+- **No tray, no silent hide.** On desktops without a system tray, closing the workbench asks
+  for confirmation and quits instead of hiding to a tray that does not exist.
+- **Linux has no in-app auto-update.** The update page shows manual download instructions and a
+  Releases link; the Windows updater is unchanged.
+- **MCP guidance is clearer and protocol text is pinned.** `agents_list`, `knowledge_add`
+  and `message_list` descriptions were tightened; server instructions now include heartbeat,
+  error listing, memory removal and knowledge lookup/version operations. `mcp_check.py`
+  compares all 27 tool definitions and instructions against committed goldens.
+- **Copilot instructions no longer contain credentials.** Generated instruction blocks refer
+  to `MIDERHIVE_AGENT_NAME` / `MIDERHIVE_AGENT_KEY` instead of embedding their values.
+  Configure those variables in the execution environment; rotate keys already committed in
+  old instruction files.
+- **Digest entries leave the default knowledge views.** The knowledge list, keyword and
+  semantic search and the knowledge graph no longer return entries tagged `digest` - they
+  are platform bookkeeping, not reusable knowledge. Filter by tag `digest` to see them;
+  the Usage panel's "View digests" deep link keeps working unchanged.
 
 ### Fixed
+- **Linux permissions.** On POSIX, `~/.miderhive`, `config/` and `backup/` are created `0700`;
+  `master.key`, `agents.json`, `llm.json`, MCP config files and backups are written `0600`.
+- **UI harness on Linux.** `ensureFonts()` now uses `fc-match` (falling back to a recursive
+  `/usr/share/fonts` scan) instead of reading the Windows `WINDIR` font directory.
+- **Digest runs no longer crash on long Chinese text.** Activity fields are cut on complete
+  UTF-8 character boundaries, LLM request serialization replaces malformed bytes instead of
+  throwing, and unexpected digest exceptions are converted into a normal failed run.
 - **First-run onboarding was a dead end.** Clicking any tool button in the welcome dialog
   answered "Enter an agent name first" and stopped: the name field lives in a result panel that
   only appeared after every step succeeded, so it could never be reached (the self-test missed
@@ -70,21 +149,12 @@ join the hive over HTTP or MCP.
   when everything fits; otherwise columns keep their content width and the table scrolls
   (re-checked on resize and on every refresh).
 
-### Added
-- `ui_shots` (`src/harness/shots_main.cpp`), a screenshot workbench for docs and design work.
-  `pages` captures the whole window (system title bar included) of every panel on the real
-  desktop without stealing focus, pressing itself to the bottom of the Z-order, clearing hover
-  state, and keeping all interface settings in an INI inside the data directory (the real
-  registry is untouched). `dialogs` walks every dialog and menu offscreen and runs layout
-  checks (widget clipped by the dialog, label text cut off, destructive button as default,
-  no focus target, cramped multi-line editors). `--demo` seeds a coherent demo data set
-  in-process: 14 days of per-agent usage, budget derived to ~48 %, knowledge, memory in all
-  five sections, skills with invocation heat, conversations including an over-preview-length
-  note, and errors. Not a CI gate; data comes from the caller otherwise.
-- Harness rules: every nav item must have an icon, the language button must show a readable
-  name, and in the graph scenes every node (with its title) must stay inside the canvas —
-  the chrome lives outside the per-panel snapshots, which is exactly why the defects above
-  survived two screen-by-screen reviews of the panels.
+### Security
+- Linux packages are **not code-signed**; verify them with `SHA256SUMS-linux.txt`.
+- `MIDERHIVE_CA_BUNDLE` is the only way to trust a private CA for LLM calls; the default is
+  the OpenSSL system trust store.
+- **Copilot setup no longer invites credentials into repositories.** The generated Markdown
+  references environment variables instead of embedding the agent name and API key.
 
 ## [1.6.2] - 2026-11-25
 

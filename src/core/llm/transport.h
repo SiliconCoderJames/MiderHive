@@ -4,8 +4,9 @@
 // Windows 走 WinHTTP：TLS 用系统证书栈（免维护）、代理走系统设置
 // （含 PAC——访问境外 provider 在国内环境常需系统代理，这是选 WinHTTP
 // 而非 vendor OpenSSL 的主要原因，见 2026-11-18 方案讨论）。
-// 非 Windows 构建：本平台暂不支持 LLM 外呼（与"Windows 已验证"的项目现状
-// 一致），返回的桩会把 err 置为可读的说明，绝不静默成功。
+// Linux 走 cpp-httplib + OpenSSL：复用已 vendor 的客户端实现，支持流式、硬取消、
+// 环境变量代理与 MIDERHIVE_CA_BUNDLE 私有 CA。其他非 Windows 平台（macOS）
+// 目前仍是恒败桩，返回可读说明，绝不静默成功。
 #include <cstddef>
 #include <functional>
 #include <memory>
@@ -50,7 +51,7 @@ public:
     virtual void cancel() = 0;
 };
 
-// Windows：WinHTTP 实现；其他平台：恒失败的桩（err 说明平台限制）。
+// Windows：WinHTTP；Linux：cpp-httplib + OpenSSL；其他平台：恒失败的桩。
 std::unique_ptr<ITransport> makeDefaultTransport();
 
 }  // namespace ah::llm

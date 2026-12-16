@@ -102,6 +102,7 @@ int main(int argc, char** argv) {
     QApplication app(argc, argv);
     app.setApplicationName("MiderHive 多 Agent 协作工作台");
     app.setOrganizationName("miderhive");
+    app.setDesktopFileName("miderhive");  // Linux: matches miderhive.desktop / Wayland app_id
     migrateLegacySettings();
     i18n::load();
     {
@@ -117,8 +118,7 @@ int main(int argc, char** argv) {
     // 等宽数字(tnum)——用量/时间戳每 3 秒刷新一次，等宽数字让它们不会左右抖动。
     {
         QFont f = app.font();
-        f.setFamilies({QStringLiteral("Segoe UI Variable Text"), QStringLiteral("Segoe UI"),
-                       QStringLiteral("Microsoft YaHei UI")});
+        f.setFamilies(ui::sansFamilies());
         f.setFeature(QFont::Tag("tnum"), 1);
         app.setFont(f);
     }

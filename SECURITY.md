@@ -7,8 +7,8 @@ private notes, project memory. Security reports are taken seriously and answered
 
 | Version | Supported |
 |---|---|
-| 1.2.x | ✅ current release line |
-| 1.1.x and older | ❌ please upgrade first — fixes land on 1.2.x only |
+| 1.7.x | ✅ current release line (Linux 1.7.0-rc1 is a prerelease) |
+| 1.6.x and older | ❌ please upgrade first — fixes land on 1.7.x only |
 
 ## Reporting a vulnerability
 
@@ -25,7 +25,7 @@ Please include, as far as you can:
 - the version (bottom-left of the workbench) and how you installed it;
 - a reproduction, or the exact request/response if it is an API issue;
 - the impact you believe it has, and whether an attacker needs to already run code as your
-  Windows user;
+  OS user;
 - any suggested fix.
 
 **What to expect:** acknowledgement within about 7 days, an assessment with a fix plan or a
@@ -37,9 +37,10 @@ anonymous. Please give a fix a reasonable window before publishing details.
 MiderHive is a **local-first, single-user tool**, and its defaults follow from that:
 
 - The HTTP service binds **`127.0.0.1` only** — no TLS, no remote access, no cloud, no telemetry.
-- The trust boundary is your **Windows user account**. Any process already running as you can read
-  the data directory, including `config/master.key` and the plaintext agent keys in
-  `config/agents.json`.
+- The trust boundary is your **OS user account** (Windows or Linux). Any process already running
+  as you can read the data directory, including `config/master.key` and the plaintext agent keys
+  in `config/agents.json`. On Linux the data directory is `0700` and key/config files are `0600`;
+  on Windows the ACLs inherited from the user profile apply.
 - Those key files are stored in plaintext **by design**: the workbench must be able to show a key
   once and rotate it. Losing the file is a recoverable condition, not a breach — the dashboard
   says so and offers one-click rotation.
@@ -59,10 +60,13 @@ MiderHive is a **local-first, single-user tool**, and its defaults follow from t
 
 ## Out of scope
 
-- The binaries are **not code-signed**, so SmartScreen warns on first launch. Documented, expected.
+- The binaries are **not code-signed**: Windows SmartScreen may warn, and Linux packages are
+  unsigned. Verify Linux artifacts with `SHA256SUMS-linux.txt`.
 - Exposure that follows from binding the port to a network interface, or from publishing it
   through a tunnel or proxy.
-- Another local process of the same user reading or deleting the data directory.
+- Another local process of the same OS user reading or deleting the data directory.
+- Linux packages are not code-signed and have no in-app auto-update in 1.7.0-rc1; download
+  manually from Releases and verify `SHA256SUMS-linux.txt`.
 - Data you asked the tool to delete, and a lost master key — it is unrecoverable by design; make a
   backup (`VACUUM INTO` snapshot) and keep the key somewhere safe.
 - Retrieval quality of the n-gram fuzzy vector search, and token accounting being observation-only

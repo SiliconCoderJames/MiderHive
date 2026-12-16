@@ -23,14 +23,21 @@ for _stream in (sys.stdout, sys.stderr):
         _stream.reconfigure(encoding="utf-8", errors="replace")
 
 PORT = sys.argv[1] if len(sys.argv) > 1 else "19090"
-EXE = sys.argv[2] if len(sys.argv) > 2 else os.path.join(
-    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-    "build", "src", "cli", "Release", "miderhive-mcp.exe")
+_REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if len(sys.argv) > 2:
+    EXE = sys.argv[2]
+elif os.name == "nt":
+    EXE = os.path.join(_REPO, "build", "src", "cli", "Release", "miderhive-mcp.exe")
+else:
+    EXE = os.path.join(_REPO, "build", "linux-release", "src", "cli", "miderhive-mcp")
 AGENT = sys.argv[3] if len(sys.argv) > 3 else "zcode"
 KEY = sys.argv[4] if len(sys.argv) > 4 else ""
 # 主密钥从环境继承（CI 与本地跑 feasibility/mcp 检查时都会设）
 MASTER = os.environ.get("MIDERHIVE_MASTER_KEY", "")
 
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+GOLDEN_DIR = os.path.join(REPO_ROOT, "tests", "golden", "mcp")
+UPDATE_GOLDEN = os.environ.get("MIDERHIVE_UPDATE_GOLDEN") == "1"
 results = []
 
 
@@ -109,7 +116,7 @@ class McpClient:
 
 def main():
     if not os.path.exists(EXE):
-        print("miderhive-mcp.exe 不存在: %s" % EXE)
+        print("miderhive-mcp 不存在: %s" % EXE)
         return 2
     if not KEY:
         print("缺少 agent 密钥参数（用法: mcp_check.py [port] [exe] [agent] [key]）")
@@ -137,6 +144,36 @@ def main():
         rid, resp = cli.request("tools/list", {})
         tools = resp.get("result", {}).get("tools", [])
         names = {t.get("name") for t in tools}
+        canonical_tools = [
+            {"name": t.get("name", ""), "description": t.get("description", ""),
+             "inputSchema": t.get("inputSchema", {})}
+            for t in tools
+        ]
+        tools_text = json.dumps(canonical_tools, ensure_ascii=False, indent=2) + "\n"
+        instructions = result.get("instructions", "")
+        instructions_text = instructions + "\n" if instructions else ""
+        for filename, actual in (("tools.json", tools_text),
+                                 ("instructions.txt", instructions_text)):
+            path = os.path.join(GOLDEN_DIR, filename)
+            if UPDATE_GOLDEN:
+                os.makedirs(GOLDEN_DIR, exist_ok=True)
+                with open(path, "w", encoding="utf-8", newline="\n") as f:
+                    f.write(actual)
+                check("金样已更新 %s" % filename, True)
+                continue
+            try:
+                with open(path, "r", encoding="utf-8", newline="") as f:
+                    expected = f.read()
+            except OSError as exc:
+                check("金样可读 %s" % filename, False, str(exc))
+                continue
+            if actual != expected:
+                pos = next((i for i, (a, b) in enumerate(zip(actual, expected))
+                            if a != b), min(len(actual), len(expected)))
+                check("金样一致 %s" % filename, False,
+                      "first difference at byte %d" % pos)
+            else:
+                check("金样一致 %s" % filename, True)
         check("工具数量 >= 27", len(tools) >= 27, "实际 %d" % len(tools))
         check("工具描述与 schema 齐全",
               all(t.get("name") and t.get("description") and "properties" in t.get("inputSchema", {})

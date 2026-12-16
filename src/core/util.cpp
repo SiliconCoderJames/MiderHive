@@ -251,6 +251,30 @@ bool rsaVerifySha256Pkcs1(const std::string& modulusHex, const std::string& expo
 #endif
 }
 
+bool setPrivateFilePermissions(const std::string& path) {
+#ifdef _WIN32
+    (void)path;
+    return true;
+#else
+    std::error_code ec;
+    std::filesystem::permissions(
+        fsPath(path),
+        std::filesystem::perms::owner_read | std::filesystem::perms::owner_write, ec);
+    return !ec;
+#endif
+}
+
+bool setPrivateDirPermissions(const std::string& path) {
+#ifdef _WIN32
+    (void)path;
+    return true;
+#else
+    std::error_code ec;
+    std::filesystem::permissions(fsPath(path), std::filesystem::perms::owner_all, ec);
+    return !ec;
+#endif
+}
+
 std::string uuid4() {
     std::string h = randomHex(16);
     h[12] = '4';
@@ -304,6 +328,21 @@ bool parseIso(const std::string& iso, std::time_t& out) {
     out = timegm(&tm);
 #endif
     return out != static_cast<std::time_t>(-1);
+}
+
+std::string utf8Truncate(const std::string& s, size_t maxBytes) {
+    size_t used = 0;
+    while (used < s.size()) {
+        const unsigned char lead = static_cast<unsigned char>(s[used]);
+        size_t len = 1;
+        if (lead >= 0xF0) len = 4;
+        else if (lead >= 0xE0) len = 3;
+        else if (lead >= 0xC0) len = 2;
+        if (used + len > maxBytes || used + len > s.size()) break;
+        used += len;
+    }
+    if (used >= s.size()) return s;
+    return s.substr(0, used) + "\u2026";
 }
 
 std::vector<uint32_t> utf8Codepoints(const std::string& s) {

@@ -15,8 +15,8 @@
 原则：**有则验、无则 SKIP**。未安装不算失败；--strict 时 SKIP/FAIL 都算失败，
 供发版前强制全量验证。所有临时文件用完即删。
 
-注意：客户端**检测**基于 Windows 路径（%LOCALAPPDATA%、%USERPROFILE%、~），
-非 Windows 平台目前会全部 SKIP（与本项目当前仅验证 Windows 的范围一致）。
+注意：客户端**检测**按平台走两套路径：Windows 用 %LOCALAPPDATA%/%USERPROFILE%，
+Linux 用 PATH + XDG（~/.config、~/.local/share、~）。未安装一律 SKIP。
 
 用法:
   python scripts/verify_clients.py [--agent-cli EXE] [--strict]
@@ -53,7 +53,11 @@ except ImportError:  # pragma: no cover
     yaml = None
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DEFAULT_CLI = os.path.join(REPO, "build", "full", "src", "cli", "Release", "agent-cli.exe")
+DEFAULT_CLI = (
+    os.path.join(REPO, "build", "full", "src", "cli", "Release", "agent-cli.exe")
+    if os.name == "nt"
+    else os.path.join(REPO, "build", "linux-release", "src", "cli", "agent-cli")
+)
 
 ROWS = []
 
@@ -87,7 +91,9 @@ def cli_path(args):
 def exe_for(tool_id):
     """写入配置里的 command 字段用一个占位路径即可——除 claude/dsh 外只验证格式，
     不要求该路径真实存在。"""
-    return "C:\\Program Files\\MiderHive\\miderhive-mcp.exe"
+    if os.name == "nt":
+        return "C:\\Program Files\\MiderHive\\miderhive-mcp.exe"
+    return "/opt/miderhive/usr/bin/miderhive-mcp"
 
 
 # ---------------- 各客户端检测 ----------------
@@ -112,7 +118,13 @@ def dsh_available():
 
 def hermes_available():
     local = os.environ.get("LOCALAPPDATA", "")
-    return os.path.isdir(os.path.join(local, "hermes")) if local else False
+    if local and os.path.isdir(os.path.join(local, "hermes")):
+        return True
+    # Linux：XDG 数据/配置目录 + 常见用户目录
+    for p in ("~/.local/share/hermes", "~/.config/hermes", "~/.hermes"):
+        if os.path.isdir(os.path.expanduser(p)):
+            return True
+    return bool(shutil.which("hermes"))
 
 def _config_dir_available(rel_dirs):
     local = os.environ.get("LOCALAPPDATA", "")
@@ -141,11 +153,14 @@ def iflow_available():
 
 def windsurf_available():
     return _config_dir_available(["~/AppData/Local/Programs/Windsurf",
-                                  "~/AppData/Local/Windsurf", "~/.codeium/windsurf"])
+                                  "~/AppData/Local/Windsurf", "~/.codeium/windsurf",
+                                  "~/.config/Windsurf", "/opt/Windsurf",
+                                  "/usr/share/windsurf"])
 
 
 def kiro_available():
-    return _config_dir_available(["~/AppData/Local/Programs/Kiro", "~/.kiro"])
+    return _config_dir_available(["~/AppData/Local/Programs/Kiro", "~/.kiro",
+                                  "~/.config/Kiro", "/opt/Kiro", "/usr/share/kiro"])
 
 
 # ---------------- 各客户端验证 ----------------
@@ -342,7 +357,7 @@ def main():
 
     print("==== MiderHive 客户端接入验证（agent-cli: %s）====" % cli)
     if os.name != "nt":
-        print("提示：客户端检测基于 Windows 路径，非 Windows 平台会全部 SKIP。")
+        print("提示：Linux 客户端检测基于 PATH + XDG 目录；未安装即 SKIP。")
     print()
 
     if claude_available():

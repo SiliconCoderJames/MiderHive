@@ -57,6 +57,7 @@
 #include <QDateEdit>
 #include <QDateTime>
 #include <QDir>
+#include <QDirIterator>
 #include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
@@ -74,6 +75,7 @@
 #include <QMessageBox>
 #include <QPixmap>
 #include <QPlainTextEdit>
+#include <QProcess>
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QScrollBar>
@@ -864,7 +866,9 @@ FakeWorld makeFakeWorld(const QString& dataHome) {
     w.home = root + "/home";
     w.bin = root + "/bin";
     const QString local = root + "/local", appdata = root + "/appdata";
-    for (const QString& d : {w.home, w.home + "/.claude", w.home + "/.cursor", local, appdata,
+    // Gemini 的 Linux 候选路径读 $HOME/.gemini；Windows 仍用 APPDATA/npm。
+    for (const QString& d : {w.home, w.home + "/.claude", w.home + "/.cursor",
+                             w.home + "/.gemini", local, appdata,
                              appdata + "/npm", w.bin})
         QDir().mkpath(d);
     // 假标记。名单是固定的：claude（配置目录存在）、codex（PATH 上的可执行文件）、
@@ -941,6 +945,7 @@ void limitPath(const FakeWorld& w) {
 // 上可比——结构快照不依赖字体，跨机对比的是它）。返回 false 表示找不到任何字体。
 bool ensureFonts(QString* why) {
     if (!qEnvironmentVariableIsEmpty("QT_QPA_FONTDIR")) return true;
+#ifdef Q_OS_WIN
     const QDir sysFonts(qEnvironmentVariable("WINDIR") + "/Fonts");
     if (sysFonts.entryList({"*.ttf", "*.ttc", "*.otf"}, QDir::Files).isEmpty()) {
         *why = "系统字体目录里没有字体文件: " + sysFonts.absolutePath();
@@ -948,6 +953,33 @@ bool ensureFonts(QString* why) {
     }
     qputenv("QT_QPA_FONTDIR", QDir::toNativeSeparators(sysFonts.absolutePath()).toUtf8());
     return true;
+#else
+    // Linux：fontconfig 知道哪个文件对应哪个 family。优先 CJK（结构基线里有大量
+    // 中文文案，缺字会渲染成方块），再退到 sans-serif；fc-match 不可用时递归扫
+    // /usr/share/fonts 取第一个字体文件所在目录。CI 装 fonts-noto-cjk 与
+    // fonts-dejavu-core 即可稳定。
+    const char* families[] = {"Noto Sans CJK SC", "Source Han Sans SC",
+                              "WenQuanYi Micro Hei", "sans-serif"};
+    for (const char* family : families) {
+        QProcess fc;
+        fc.start("fc-match",
+                 QStringList{"-f", "%{file}", QString::fromLatin1(family)});
+        fc.waitForFinished(2000);
+        const QString file = QString::fromLocal8Bit(fc.readAllStandardOutput()).trimmed();
+        if (!file.isEmpty() && QFileInfo::exists(file)) {
+            qputenv("QT_QPA_FONTDIR", QFileInfo(file).absolutePath().toUtf8());
+            return true;
+        }
+    }
+    QDirIterator it("/usr/share/fonts", {"*.ttf", "*.otf", "*.ttc"}, QDir::Files,
+                    QDirIterator::Subdirectories);
+    if (it.hasNext()) {
+        qputenv("QT_QPA_FONTDIR", QFileInfo(it.next()).absolutePath().toUtf8());
+        return true;
+    }
+    *why = "Linux 系统字体目录里没有字体文件（安装 fonts-noto-cjk / fonts-dejavu-core）";
+    return false;
+#endif
 }
 
 // ---- 拍摄前的落定：让面板内容一定是最新的 ----

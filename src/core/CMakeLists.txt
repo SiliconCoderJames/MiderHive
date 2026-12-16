@@ -13,6 +13,7 @@ add_library(miderhive_core STATIC
     services/usage_service.cpp
     services/audit_service.cpp
     platform.cpp
+    prompts.cpp
     http/server.cpp
 )
 target_include_directories(miderhive_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)

@@ -1,5 +1,7 @@
 #include "core/platform.h"
 
+#include "core/prompts.h"
+
 #include <algorithm>
 #include <cstdio>
 #include <filesystem>
@@ -205,6 +207,14 @@ bool Platform::bootstrap(std::string& err) {
     ec.clear();
     fs::create_directories(fsPath(home_dir_ + "/backup"), ec);
     if (ec) { err = "cannot create home dir: " + ec.message(); return false; }
+    // Linux 默认 umask 022 会把目录建成 0755；数据目录里有明文 API Key 与
+    // 完整协作库，必须收紧到 0700。Windows 的 ACL 继承模型不同，调用是 no-op。
+    if (!setPrivateDirPermissions(home_dir_) ||
+        !setPrivateDirPermissions(home_dir_ + "/config") ||
+        !setPrivateDirPermissions(home_dir_ + "/backup")) {
+        err = "cannot restrict data directory permissions: " + home_dir_;
+        return false;
+    }
 
     // 路径全程保持 UTF-8 字符串拼接，绝不经 fs::path::string() 往返——那会按
     // ANSI 代码页转宽→窄，中文目录名错位（fs 侧消费用 fsPath，sqlite 侧直接
@@ -267,6 +277,11 @@ bool Platform::bootstrap(std::string& err) {
             if (!out) {
                 err = "cannot write master key file: " + keyPath +
                       " (disk full, permissions, or antivirus lock?)";
+                return false;
+            }
+            // 主密钥文件必须 0600：Linux 默认 0644 等于同机任何用户都能注册管理者。
+            if (!setPrivateFilePermissions(keyPath)) {
+                err = "cannot restrict master key permissions: " + keyPath;
                 return false;
             }
         }
@@ -390,6 +405,11 @@ bool Platform::persistAgentKey(const std::string& name, const std::string& apiKe
         fs::remove(fsPath(path), ec2);
         fs::rename(tmp, path, ec);
         if (ec) { err = "cannot replace " + path + ": " + ec.message(); return false; }
+    }
+    // agents.json 里是所有 Agent 的明文密钥，POSIX 下必须 0600。
+    if (!setPrivateFilePermissions(path)) {
+        err = "cannot restrict agent key file permissions: " + path;
+        return false;
     }
     return true;
 }
@@ -1564,6 +1584,11 @@ bool Platform::llmConfigSet(const std::string& actor, const ah::llm::LlmConfig& 
         fs::rename(fsPath(tmp), fsPath(path), ec);
         if (ec) { err = "cannot replace " + path + ": " + ec.message(); return false; }
     }
+    // llm.json 里是 LLM API Key 明文，POSIX 下必须 0600。
+    if (!setPrivateFilePermissions(path)) {
+        err = "cannot restrict LLM key file permissions: " + path;
+        return false;
+    }
     // 审计留痕，detail 绝不含密钥（base_url 过脱敏：剥 userinfo/query + 限长）
     std::string aerr;
     auditStep(actor, "llm.config_set", cfg.providerId,
@@ -1673,6 +1698,16 @@ bool Platform::digestSchedule(DigestSchedule& out, std::string& err) const {
     return true;
 }
 
+bool Platform::setDigestLanguage(const std::string& languageId, std::string& err) {
+    err.clear();
+    if (!prompts::isSupportedDigestLanguage(languageId)) {
+        err = "unsupported digest language: " + languageId;
+        return false;
+    }
+    std::lock_guard lock(mutex_);
+    return setSettingLocked("digest_language", languageId, err);
+}
+
 bool Platform::digestSuspended() const {
     std::lock_guard lock(mutex_);
     return digestSuspended_;
@@ -1765,6 +1800,12 @@ namespace {
 // 单轮摘要的输出上限：既限单次成本，也是预算余量闸里"本轮最坏开销"的输出部分
 constexpr int kDigestMaxTokens = 1024;
 
+// 摘要保留期双闸：超过 30 天，或全部摘要超出最新 200 条时，最旧的先走。
+// 摘要的价值随时效快速衰减；天数清理低频使用者的存量，条数兜底高频场景。
+// 触发点：每轮摘要写库后（digestRunOnce）与维护任务（maintenanceRun）。
+constexpr int kDigestKeepDays = 30;
+constexpr int64_t kDigestKeepMax = 200;
+
 // 暂停态的统一说明：拒绝运行时原样返回；刚跨过失败阈值时接在失败原因后面。
 std::string digestSuspendedNote() {
     return "Digest runs are suspended until MiderHive restarts or the digest/LLM settings are "
@@ -1789,8 +1830,76 @@ std::string isoAdvanceOneSec(const std::string& iso) {
 }
 }  // namespace
 
+// 摘要保留期清理（须持 mutex_）。先按"过时效 OR 挤出条数上限"圈定要删的 uuid，
+// 再在一个事务里逐条删向量与正文，审计与删除同事务——删了却查不到谁删的等于
+// 静默失败（knowledge.remove 同纪律）。
+bool Platform::digestPruneLocked(const std::string& actor, int64_t& deleted, std::string& err) {
+    deleted = 0;
+    const std::string like = "%\"" + std::string(kDigestTag) + "\"%";
+    std::vector<std::string> uuids;
+    if (!db_.query(
+            "SELECT DISTINCT uuid FROM knowledge_entries WHERE is_latest=1 "
+            "AND tags_json LIKE ? ESCAPE '\\' "
+            "AND (created_at < ? OR id <= (SELECT COALESCE(MAX(id),0) FROM knowledge_entries "
+            "WHERE is_latest=1 AND tags_json LIKE ? ESCAPE '\\') - ?)",
+            [&](Stmt& st) {
+                st.bind(1, like);
+                st.bind(2, isoDaysAgo(kDigestKeepDays));
+                st.bind(3, like);
+                st.bind(4, kDigestKeepMax);
+            },
+            [&](Stmt& st) { uuids.push_back(st.text(0)); }, err))
+        return false;
+    if (uuids.empty()) return true;
+    if (!db_.beginImmediate(err)) return false;
+    for (const auto& uuid : uuids) {
+        // 向量与正文两步各自接住返回值：任一步失败即整体回滚（不留孤儿向量，
+        // 也不留"删一半"的半清理状态；audit storage-4 的教训）
+        if (!knowledge_.deleteVecsForUuid(uuid, err)) {
+            db_.rollback();
+            return false;
+        }
+        if (!db_.query("DELETE FROM knowledge_entries WHERE uuid=?",
+                       [&](Stmt& st) { st.bind(1, uuid); }, nullptr, err)) {
+            db_.rollback();
+            return false;
+        }
+    }
+    deleted = static_cast<int64_t>(uuids.size());
+    std::string auditErr;
+    AUDIT_OR_FAIL(audit_.log(actor, "digest.prune", std::string(),
+                             nlohmann::json{{"deleted", deleted},
+                                            {"keep_days", kDigestKeepDays},
+                                            {"keep_max", kDigestKeepMax}}
+                                 .dump(),
+                             auditErr),
+                  auditErr);
+    if (!db_.commit(err)) {
+        db_.rollback();
+        return false;
+    }
+    return true;
+}
+
 bool Platform::digestRunOnce(const std::string& actor, std::string& statsJson, std::string& err,
                              std::function<void()>* cancelOut) {
+    // 这是三路调用（GUI 手动/调度、HTTP）的共同边界。意外异常转成普通失败，
+    // 避免裸线程调用方把进程带走；已知失败路径仍走 impl 的常规状态处理。
+    try {
+        return digestRunOnceImpl(actor, statsJson, err, cancelOut);
+    } catch (const std::exception& e) {
+        statsJson.clear();
+        err = std::string("unexpected digest failure: ") + e.what();
+        return false;
+    } catch (...) {
+        statsJson.clear();
+        err = "unexpected digest failure: unknown exception";
+        return false;
+    }
+}
+
+bool Platform::digestRunOnceImpl(const std::string& actor, std::string& statsJson,
+                                 std::string& err, std::function<void()>* cancelOut) {
     // 重入闸（审计 M3）：GUI 调度器/手动按钮/HTTP 端点三路并发各自以为是唯一
     // 调用方——双跑会双倍花费 + 同批料生成两条摘要。Platform 内统一闸。
     if (digestInFlight_.exchange(true)) {
@@ -1804,6 +1913,7 @@ bool Platform::digestRunOnce(const std::string& actor, std::string& statsJson, s
 
     ah::llm::LlmConfig cfg;
     std::string watermark;
+    std::string language = "auto";
     // 本轮开始的时刻，在取料查询之前取：查询之后才产生的活动 created_at 都不早于
     // 它，留作水位下限，下一轮一定还看得到
     const std::string runStartedAt = nowIso();
@@ -1871,6 +1981,11 @@ bool Platform::digestRunOnce(const std::string& actor, std::string& statsJson, s
             return false;
         }
         watermark = lastRunAt.empty() ? isoDaysAgo(30) : lastRunAt;  // 审计轮转上限 30 天
+        // 语言只是呈现偏好，读不到时按 auto，不像水位那样阻塞本轮
+        std::string langErr;
+        db_.query("SELECT value FROM settings WHERE key='digest_language'", nullptr, // IGNORE: 读失败按 auto 兜底
+                  [&](Stmt& st) { language = st.text(0); }, langErr);
+        if (language.empty()) language = "auto";
         // 任一路读失败即中止且不动水位：把读失败当成"没有这类活动"的话，水位
         // 照推，那批活动就永久不会再被摘要
         if (!auditList("", "", watermark, static_cast<int>(kAuditCap), audits, qerr,
@@ -1930,31 +2045,37 @@ bool Platform::digestRunOnce(const std::string& actor, std::string& statsJson, s
     }
 
     // ---- 拼 prompt（中文，分节；各字段截断防单条失控）----
-    auto cut = [](const std::string& s, size_t n) {
-        return s.size() <= n ? s : s.substr(0, n) + "…";
+    auto cut = [](const std::string& s, size_t n) { return utf8Truncate(s, n); };
+    auto minute = [](const std::string& utcIso) {
+        return utcIso.size() >= 16 ? utcIso.substr(0, 16) + "Z" : utcIso;
     };
     std::string auditLines, msgLines, errLines, agentLines;
-    for (const auto& r : audits)
-        auditLines += cut(r.created_at, 16) + " " + cut(r.actor, 40) + " " + cut(r.action, 40) +
-                      (r.target.empty() ? "" : " → " + cut(r.target, 60)) + "\n";
-    for (const auto& m : msgs)
-        msgLines += cut(m.sender, 40) + " → " +
-                    (m.recipient.empty() ? "全员" : cut(m.recipient, 40)) + ": " +
-                    cut(m.subject, 80) + "\n";
-    for (const auto& e : errs)
-        errLines += "[" + e.severity + "] " + cut(e.title, 100) + " (" + e.status + ")\n";
+    // 取料是最新在前；prompt 统一反转成旧→新，让模型按时间叙述，而水位逻辑不变。
+    for (auto it = audits.rbegin(); it != audits.rend(); ++it)
+        auditLines += minute(it->created_at) + " " + cut(it->actor, 40) + " " +
+                      cut(it->action, 40) +
+                      (it->target.empty() ? "" : " → " + cut(it->target, 60)) + "\n";
+    for (auto it = msgs.rbegin(); it != msgs.rend(); ++it)
+        msgLines += cut(it->sender, 40) + " → " +
+                    (it->recipient.empty() ? "(broadcast)" : cut(it->recipient, 40)) + ": " +
+                    cut(it->subject, 80) + "\n";
+    for (auto it = errs.rbegin(); it != errs.rend(); ++it)
+        errLines += minute(it->created_at) + " [" + it->severity + "] " +
+                    cut(it->title, 100) + " (" + it->status + ")\n";
     for (const auto& a : agents)
         agentLines += cut(a.name, 40) + " (" + a.status +
                       (a.disabled ? ", disabled" : "") + "): " + cut(a.current_task, 80) + "\n";
-    std::string prompt =
-        "你是蜂巢协作平台的值班分析师。请把下面的蜂巢活动记录整理成一份不超过 500 字的"
-        "中文结构化摘要，分三节：『Agent 动态』（谁在做什么）、『错误与风险』（未解决"
-        "错误与建议）、『值得沉淀的知识』（可复用经验与下一步建议）。只输出摘要正文，"
-        "不要输出前后缀。\n\n== Agent 活动记录 ==\n" +
-        (auditLines.empty() ? "（无）" : auditLines) + "\n== 消息 ==\n" +
-        (msgLines.empty() ? "（无）" : msgLines) + "\n== 错误 ==\n" +
-        (errLines.empty() ? "（无）" : errLines) + "\n== Agent 状态 ==\n" +
-        (agentLines.empty() ? "（无）" : agentLines);
+    prompts::DigestPromptInput promptInput;
+    promptInput.windowStart = watermark;
+    promptInput.windowEnd = runStartedAt;
+    promptInput.auditLines = auditLines;
+    promptInput.messageLines = msgLines;
+    promptInput.errorLines = errLines;
+    promptInput.agentLines = agentLines;
+    promptInput.languageId = prompts::isSupportedDigestLanguage(language) ? language : "auto";
+    promptInput.truncated = truncated;
+    const prompts::PromptPair prompt = prompts::digestPrompt(promptInput);
+
 
     // ---- 预算余量闸（Token 口径）：跑完也不能越线 ----
     // 上面那道闸只看"当前是否已超"，本轮自己就能把用量推过线。请求数口径不需要
@@ -1962,7 +2083,8 @@ bool Platform::digestRunOnce(const std::string& actor, std::string& statsJson, s
     // UTF-8 字节数的一半计（对中文和标点密集的审计行都是高估），输出按上限计。
     // 估高的代价是这一轮不跑，估低的代价是越过用户划的线。
     if (sum.budget_mode != kBudgetModeRequests && sum.budget > 0) {
-        const double worstCase = static_cast<double>(prompt.size()) / 2.0 + kDigestMaxTokens;
+        const double worstCase = static_cast<double>(prompt.system.size() + prompt.user.size()) / 2.0 +
+                             kDigestMaxTokens;
         if (static_cast<double>(sum.budgeted_tokens) + worstCase >
             static_cast<double>(sum.budget)) {
             return skipForBudget({{"skipped_reason", "budget headroom"},
@@ -2016,7 +2138,8 @@ bool Platform::digestRunOnce(const std::string& actor, std::string& statsJson, s
     if (!client) return failRun("the model could not be called", err);
     if (cancelOut) *cancelOut = [c = client.get()] { c->cancel(); };
     err.clear();  // stale-err 纪律
-    ah::llm::LlmReply reply = client->complete({ah::llm::LlmMessage{"user", prompt}}, nullptr,
+    ah::llm::LlmReply reply = client->complete(
+        {ah::llm::LlmMessage{"system", prompt.system}, ah::llm::LlmMessage{"user", prompt.user}}, nullptr,
                                                err);
     if (!err.empty()) return failRun("the model call failed", err);
     if (reply.text.empty())
@@ -2029,10 +2152,13 @@ bool Platform::digestRunOnce(const std::string& actor, std::string& statsJson, s
                                          "", "", dup, recErr, kUsageSourceLlmDigest);
     KnowledgeEntry entry;
     std::string kerr;
-    // 摘要以固定 tag 归档，「查看 digest」的深链靠它过滤
+    // 摘要以固定 tag 归档：「查看 digest」的深链靠它过滤；默认视图按它降权
+    // （KnowledgeService），保留期清理按它圈定范围（digestPruneLocked）
     const bool written =
-        knowledgeCreate("user", "蜂巢摘要 " + nowIso().substr(0, 16), reply.text, {"digest"},
-                        "蜂巢摘要", {}, "", entry, kerr);
+        knowledgeCreate("user",
+                        prompts::digestTitle(language) + " " + nowIso().substr(0, 16) + "Z",
+                        reply.text, {kDigestTag}, prompts::digestTitle(language), {}, "",
+                        entry, kerr);
     // 水位只在摘要真正落库后推进：写不进去还推进，这批活动就永远没有摘要
     bool watermarkAdvanced = false;
     std::string werr;
@@ -2065,6 +2191,12 @@ bool Platform::digestRunOnce(const std::string& actor, std::string& statsJson, s
                           truncateForAudit(kerr);
         }
     }
+    // 保留期清理：新摘要落库即顺带清走过时效的旧摘要。失败不改变"摘要已生成
+    // 并保存"的结果（与记账/状态写入同一警告纪律），但要让人看见。
+    int64_t digestPruned = 0;
+    bool pruneOk = true;
+    std::string pruneErr;
+    if (written && watermarkAdvanced) pruneOk = digestPruneLocked(actor, digestPruned, pruneErr);
     statsJson =
         nlohmann::json{{"generated", written},
                        {"tokens_in", reply.tokensIn},
@@ -2073,6 +2205,7 @@ bool Platform::digestRunOnce(const std::string& actor, std::string& statsJson, s
                        {"activity_truncated", truncated},
                        {"accounted", accounted},
                        {"watermark_advanced", watermarkAdvanced},
+                       {"digest_pruned", digestPruned},
                        {"consecutive_failures", digestFailures_},
                        {"suspended", digestSuspended_},
                        {"knowledge_uuid", written ? entry.uuid : std::string()},
@@ -2100,6 +2233,9 @@ bool Platform::digestRunOnce(const std::string& actor, std::string& statsJson, s
     if (!statusRecorded)
         err += (err.empty() ? std::string() : "; ") +
                "the run status could not be recorded: " + serr;
+    if (!pruneOk)
+        err += (err.empty() ? std::string() : "; ") +
+               "old digest entries could not be pruned: " + pruneErr;
     return true;
 }
 
@@ -2140,14 +2276,21 @@ bool Platform::maintenanceRun(const std::string& actor, std::string& statsJson, 
             [&](Stmt& st) { st.bind(1, isoDaysAgo(30)); }, deletedErrors))
         return false;
 
+    // 摘要保留期兜底：即使自动摘要已停用，历史存量也能在下次维护时走完清理。
+    // 删除与审计同事务（digestPruneLocked），失败即整体失败——与上方两条清理
+    // 同一纪律：不能"清了一半"还不让调用方知道。
+    int64_t deletedDigests = 0;
+    if (!digestPruneLocked(actor, deletedDigests, err)) return false;
+
     bool vacuumed = false;
-    if (deletedAudit > 0 || deletedErrors > 0) {
+    if (deletedAudit > 0 || deletedErrors > 0 || deletedDigests > 0) {
         vacuumed = db_.execScript("VACUUM;", err);
     }
     statsJson = nlohmann::json{{"deleted_audit", deletedAudit},
                                {"deleted_errors", deletedErrors},
+                               {"deleted_digests", deletedDigests},
                                {"vacuumed", vacuumed}}.dump();
-    if (deletedAudit > 0 || deletedErrors > 0) {
+    if (deletedAudit > 0 || deletedErrors > 0 || deletedDigests > 0) {
         // IGNORE: 维护自身的留痕失败不改判定——清理已经完成且统计已如实返回；
         // 这里返回 false 会让调用方以为"没清掉"，而事实上已经清掉了。
         std::string maintAuditErr;
@@ -2190,6 +2333,12 @@ bool Platform::backupCreate(std::string& outPath, std::string& err) {
         if (ch == '\'') escaped += '\'';
     }
     if (!db_.execScript("VACUUM INTO '" + escaped + "';", err)) return false;
+    // 备份含完整协作数据，POSIX 下必须 0600；chmod 失败时如实返回失败，
+    // 不能让用户以为备份是私密的（文件已经落盘，可自行检查）。
+    if (!setPrivateFilePermissions(outPath)) {
+        err = "cannot restrict backup file permissions: " + outPath;
+        return false;
+    }
     // IGNORE: 元操作留痕——备份**文件已经落盘**，此时审计失败再返回 false 会让调用方
     // 以为"没备份成功"（实际有），反而诱导重复备份；失败原因保留在局部变量里。
     // 备份文件本身在 backup/ 目录可自证，不依赖审计行。

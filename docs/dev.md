@@ -5,6 +5,40 @@
 
 下面每条命令都在本机实跑过（2026-11-24）。除特别说明外，都在仓库根目录执行。
 
+## 0. Linux 构建与测试（1.7.0-rc1 起）
+
+Linux x86_64 在 Ubuntu 22.04（构建）/ 24.04（冒烟）上验证。依赖：
+
+```bash
+sudo apt install -y ninja-build libgl1-mesa-dev libxcb-cursor0 libxcb-xinerama0 \
+  libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-shape0 \
+  libxcb-xkb1 libxkbcommon-x11-0 libfontconfig1 libfreetype6 libssl-dev fontconfig \
+  fonts-noto-cjk fonts-dejavu-core curl unzip desktop-file-utils libfuse2 patchelf
+```
+
+构建与测试：
+
+```bash
+cmake -S . -B build/linux-release -G Ninja -DCMAKE_BUILD_TYPE=Release \
+      -DBUILD_GUI=ON -DBUILD_CLI=ON -DBUILD_TESTS=ON \
+      -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR"
+cmake --build build/linux-release -j"$(nproc)"
+ctest --test-dir build/linux-release --output-on-failure
+scripts/ci_local.sh build/linux-release      # 与 CI 相同的 post-build 检查
+```
+
+- UI harness / GUI 自测用 `QT_QPA_PLATFORM=offscreen`；Linux 下用 `fc-match` 找字体，
+  CI 安装 `fonts-noto-cjk` 与 `fonts-dejavu-core`。
+- LLM 外呼走 OpenSSL：私有 CA 设 `MIDERHIVE_CA_BUNDLE`，代理读
+  `HTTPS_PROXY` / `HTTP_PROXY` / `NO_PROXY`。
+- Linux 1.7.0-rc1 **没有应用内自动更新**；设置页只提供 Releases 链接。
+- 打包：
+
+```bash
+scripts/fetch-linuxdeploy.sh --allow-unverified   # 预发布；生产请固定 SHA256
+scripts/package-linux.sh --version 1.7.0-rc1       # AppImage + tar.gz + .deb
+```
+
 ## 1. 使用（运行工作台）
 
 `dist\miderhive.exe` 可直接运行（双击或命令行），`dist\BUILD_INFO.txt` 记着它的版本、提交号和调试方法。
@@ -58,6 +92,10 @@ python scripts\llm_mock_server.py          # 监听 127.0.0.1:8788
 | `.\build\tests\Release\platform_tests.exe` | 核心/集成测试，末尾打印 `checks: N, failures: M` | 约 20 秒 |
 | `powershell -ExecutionPolicy Bypass -File scripts\ui_harness.ps1` | UI：47 个场景的结构快照、Tab 焦点顺序与基线对比，加一组界面规则和"用户状态能否活过自动刷新" | 约 20 秒 |
 | `python scripts\ui_harness_rounds.py --rounds 5` | 把 harness 连跑 5 轮（每轮一个全新数据目录），要求快照和金样逐字节一致 | 每轮 20 秒 |
+
+提示词和 MCP 协议文案有金样保护：`platform_tests` 比较 `tests/golden/prompts/`，
+`mcp_check.py` 比较 `tests/golden/mcp/`。确认是有意变更后，在同一环境下设置
+`MIDERHIVE_UPDATE_GOLDEN=1` 重跑对应检查，人工审阅 diff 后随代码提交；CI 不允许自动改写金样。
 
 这些脚本都只构建、不编译：改了代码先 `cmake --build build --config Release -j 4`。
 

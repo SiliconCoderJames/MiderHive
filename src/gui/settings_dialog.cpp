@@ -962,6 +962,7 @@ ah::llm::LlmConfig SettingsDialog::llmFormConfig() const {
 
 // ---- 更新：自动检查 + 一键升级（走 release 资产的 latest.json，见 update_checker.h）----
 QWidget* SettingsDialog::buildUpdatePage() {
+#ifdef Q_OS_WIN
     auto* page = new QWidget(stack_);
     auto* lay = new QVBoxLayout(page);
     lay->setContentsMargins(22, 20, 22, 20);
@@ -1128,4 +1129,36 @@ QWidget* SettingsDialog::buildUpdatePage() {
         QDesktopServices::openUrl(QUrl(QString::fromLatin1(kRepoPage)));
     });
     return page;
+#else
+    // Linux 1.7.0-rc1：没有 MSI/自动安装链路，明确走手动更新；不实例化
+    // UpdateChecker（它会把 Windows 的 latest.json 当成可用更新，并尝试 msiexec）。
+    auto* page = new QWidget(stack_);
+    auto* lay = new QVBoxLayout(page);
+    lay->setContentsMargins(22, 20, 22, 20);
+    lay->setSpacing(10);
+
+    auto* cur = thLabel("font-size:13px; font-weight:600; color:@text@;", page);
+    cur->setText(QString(i18n::trs("当前版本", "Current version")) +
+                 QString("  v%1").arg(ah::kPlatformVersion));
+    lay->addWidget(cur);
+
+    auto* note = thLabel("font-size:11px; color:@muted@;", page);
+    note->setText(i18n::trs(
+        "Linux 1.7.0-rc1 暂不提供应用内自动更新。请到 GitHub Releases 下载新的 "
+        "AppImage / tar.gz / .deb，并用 SHA256SUMS-linux.txt 校验。"
+        "数据目录 ~/.miderhive 不受影响。",
+        "Linux 1.7.0-rc1 has no in-app auto-update. Download the new AppImage / tar.gz / "
+        ".deb from GitHub Releases and verify it with SHA256SUMS-linux.txt. "
+        "Your data in ~/.miderhive is untouched."));
+    note->setWordWrap(true);
+    lay->addWidget(note);
+
+    auto* pageBtn = new QPushButton(i18n::trs("打开下载页", "Open releases page"), page);
+    connect(pageBtn, &QPushButton::clicked, this, [] {
+        QDesktopServices::openUrl(QUrl(QString::fromLatin1(kRepoPage)));
+    });
+    lay->addWidget(pageBtn);
+    lay->addStretch(1);
+    return page;
+#endif
 }

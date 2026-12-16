@@ -91,6 +91,11 @@ std::string sha256Hex(const std::string& data);
 bool constantTimeEquals(const std::string& a, const std::string& b);
 std::string randomHex(int bytes);
 std::string uuid4();                      // 8-4-4-4-12 形式
+// 私有文件/目录权限：Linux 上密钥与 MCP 配置默认 0644，同机其他用户可读。
+// 文件设 0600、目录设 0700；Windows 的 ACL 继承模型不同，恒返回 true。
+// 失败返回 false——调用方决定是否中止（写密钥/配置时应当中止，不能静默降级）。
+bool setPrivateFilePermissions(const std::string& path);
+bool setPrivateDirPermissions(const std::string& path);
 // RSA-2048 PKCS1v15/SHA256 验签（更新清单签名校验的底层原语）。modulus /
 // exponent 为大端 hex（openssl rsa -modulus 输出口径，指数 65537 即 "010001"），
 // signature 为 base64。任何输入非法（坏 hex / 坏 base64 / 长度不符）或验签不
@@ -103,6 +108,8 @@ std::string weekStartIso();               // 本周一（UTC 00:00）
 bool parseIso(const std::string& iso, std::time_t& out);  // 解析本平台生成的 ISO 时间
 std::string isoDaysAgo(int days);         // days 天前的 UTC ISO8601（维护轮转用）
 std::vector<uint32_t> utf8Codepoints(const std::string& s);
+// 在 maxBytes 内保留完整 UTF-8 字符；发生截断时追加 U+2026。输入应是合法 UTF-8。
+std::string utf8Truncate(const std::string& s, size_t maxBytes);
 std::string toLower(const std::string& s);
 std::string join(const std::vector<std::string>& v, const std::string& sep);
 

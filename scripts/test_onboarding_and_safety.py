@@ -28,7 +28,8 @@ MiderHive 首次接入引导 + 防呆设计 自动化测试（独立运行，仅
      手动验证清单见 scripts 输出末尾。
 
 环境变量：
-  MH_PLATFORMD   platformd.exe 路径（默认 build/e2e/src/cli/Release/platformd.exe）
+  MH_PLATFORMD   platformd 路径（Windows 默认 build/e2e/src/cli/Release/platformd.exe；
+                 Linux 默认 build/linux-release/src/cli/platformd）
   MH_PORT        测试端口（默认 8791，避免与开发实例冲突）
 
 退出码：0=全部通过；1=任一步失败。
@@ -48,7 +49,12 @@ if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
 
 ROOT = Path(__file__).resolve().parent.parent
-PLATFORMD = Path(os.environ.get("MH_PLATFORMD", ROOT / "build/e2e/src/cli/Release/platformd.exe"))
+_DEFAULT_PLATFORMD = (
+    ROOT / "build/e2e/src/cli/Release/platformd.exe"
+    if os.name == "nt"
+    else ROOT / "build/linux-release/src/cli/platformd"
+)
+PLATFORMD = Path(os.environ.get("MH_PLATFORMD", _DEFAULT_PLATFORMD))
 PORT = int(os.environ.get("MH_PORT", "8791"))
 BASE = f"http://127.0.0.1:{PORT}"
 MASTER_KEY = "e2e-onboard-master-key"

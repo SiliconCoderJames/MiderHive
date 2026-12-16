@@ -11,6 +11,7 @@
 #include <QTextCursor>
 #include <QVBoxLayout>
 
+#include "core/prompts.h"
 #include "i18n.h"
 #include "theme.h"
 
@@ -180,11 +181,16 @@ void AskDialog::send() {
                         QString::fromStdString(cfg.model).toHtmlEscaped()));
 
     // 值拷贝历史给 worker（3s 自动刷新机制不触碰本对话框，无消息面板那类
-    // 悬垂引用；这里防的是调用方在流式中途关窗）
-    const std::vector<ah::llm::LlmMessage> hist = history_;
+    // 悬垂引用；这里防的是调用方在流式中途关窗）。system 是临时请求头，不进
+    // history_/审计/下一轮上下文；同一会话重试也不会重复叠加。
+    std::vector<ah::llm::LlmMessage> requestHist;
+    requestHist.reserve(history_.size() + 1);
+    requestHist.push_back({"system", ah::prompts::askSystem()});
+    requestHist.insert(requestHist.end(), history_.begin(), history_.end());
+    const std::vector<ah::llm::LlmMessage> recordHist = history_;
     QPointer<AskDialog> guard(this);
     if (worker_.joinable()) worker_.join();  // 上一次已收尾（busy_ 为假才到这）
-    worker_ = std::thread([guard, pl = &platform_, hist, shared, cfg] {
+    worker_ = std::thread([guard, pl = &platform_, requestHist, recordHist, shared, cfg] {
         std::string err;  // 新局部：stale-err 无从谈起（平台侧 complete 不清 err）
         ah::llm::LlmReply reply;
         auto onDelta = [guard](const char* d, std::size_t n) -> bool {
@@ -197,7 +203,7 @@ void AskDialog::send() {
         };
         bool ok = true;
         try {
-            reply = shared->complete(hist, onDelta, err);
+            reply = shared->complete(requestHist, onDelta, err);
         } catch (const std::exception& ex) {
             ok = false;
             err = std::string("client error: ") + ex.what();
@@ -207,7 +213,7 @@ void AskDialog::send() {
         if (ok && err.empty() && !cancelled) {
             // 收尾记账+审计；失败如实带警告（回复本身有效，不掩蔽）
             std::string recErr;
-            if (!pl->llmAskRecord(hist, cfg, reply, recErr))
+            if (!pl->llmAskRecord(recordHist, cfg, reply, recErr))
                 recordWarn = QString::fromStdString(recErr);
         } else {
             ok = false;

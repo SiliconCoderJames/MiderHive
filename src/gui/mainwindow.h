@@ -42,6 +42,7 @@ private:
     void buildStatusBar();
     void updateStatusBar();
     void applyLanguage();
+    void syncDigestLanguage();
     void rebuildPanels();
     void applyTheme();   // 主题/字号切换：重生成 QSS + 重涂铬层 + 重建面板
     void applyChrome();  // 侧边栏铬层样式（随主题重涂）
@@ -99,6 +100,9 @@ private:
     bool quitForUpdate_ = false;            // 自动更新中：closeEvent 要真退出而非最小化到托盘
     QSystemTrayIcon* tray_ = nullptr;
     bool trayHinted_ = false;
+    // 无系统托盘的桌面（部分 GNOME/Wayland 环境）：关闭窗口会直接退出服务，
+    // 首次关闭前弹确认，避免用户以为只是最小化。
+    bool noTrayQuitConfirmed_ = false;
     int spinPhase_ = 0;
     QTimer* timer_ = nullptr;
     int openErrors_ = 0;      // 未解决错误数，用于导航徽标

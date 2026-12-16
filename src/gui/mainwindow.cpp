@@ -350,13 +350,12 @@ void MainWindow::applyLanguage() {
         for (int i = 0; i < menu->actions().size() && i < static_cast<int>(langs.size()); ++i)
             menu->actions()[i]->setChecked(langs[i].lang == i18n::g_lang);
     }
-    // 语言按钮显示当前语言的简称：脚注一行只有 170 像素，放不下"简体中文""Italiano"这样的
-    // 全名——此前按钮被挤到只剩省略号"···"。全名在菜单和提示里
     if (const auto* li = i18n::langInfo(i18n::g_lang)) {
         langBtn_->setText(QString::fromUtf8(li->shortName));
         langBtn_->setToolTip(i18n::trs("切换语言（当前：%1）", "Switch language (current: %1)")
                                  .arg(QString::fromUtf8(li->nativeName)));
     }
+    syncDigestLanguage();
     settingsBtn_->setToolTip(i18n::trs("设置", "Settings"));
     settingsBtn_->setAccessibleName(i18n::trs("设置", "Settings"));
     askBtn_->setToolTip(i18n::trs("临时问答（Ctrl+Q）", "Ask console (Ctrl+Q)"));
@@ -374,6 +373,16 @@ void MainWindow::applyLanguage() {
     // 漏译由 gui_selftest 的「英文模式全控件扫描」断言把守，漏一处即红。
     for (auto* panel : panels_) panel->retranslate();
     updateStatusBar();
+}
+
+void MainWindow::syncDigestLanguage() {
+    const auto* li = i18n::langInfo(i18n::g_lang);
+    if (!li) return;
+    std::string err;
+    if (!platform_.setDigestLanguage(li->id, err)) {
+        ui::Toast::show(this, i18n::trs("摘要语言未同步：", "Digest language not synced: ") +
+                                  ui::humanError(QString::fromStdString(err)), false);
+    }
 }
 
 void MainWindow::rebuildPanels() {
@@ -454,6 +463,7 @@ void MainWindow::applyUiPrefs() {
 }
 
 void MainWindow::scheduleUpdateCheck() {
+#ifdef Q_OS_WIN
     // 启动后延迟 5 秒（不跟首屏刷新抢资源），且每天最多一次
     if (!ui::UpdateChecker::autoCheckEnabled()) return;
     if (!ui::UpdateChecker::autoCheckDue(24)) return;
@@ -465,6 +475,10 @@ void MainWindow::scheduleUpdateCheck() {
         connect(updater_, &ui::UpdateChecker::failed, this, [](const QString&) {});
         updater_->check();
     });
+#else
+    // Linux 1.7.0-rc1 暂不自动更新：设置页提供手动更新入口（Releases + SHA256SUMS）。
+    // 保留函数而不是在调用点 #ifdef，避免启动流程分叉。
+#endif
 }
 
 void MainWindow::promptUpdate(const ui::UpdateInfo& info) {
@@ -514,6 +528,13 @@ void MainWindow::promptUpdate(const ui::UpdateInfo& info) {
 }
 
 void MainWindow::setupTray() {
+    // 没有系统托盘的桌面（部分 GNOME/Wayland、最小化窗口管理器）上，
+    // QSystemTrayIcon 仍可能构造成功但永远不会显示；如果照旧"关闭即隐藏"，
+    // 用户会失去唯一入口。此时不创建托盘，closeEvent 改为确认后退出。
+    if (!QSystemTrayIcon::isSystemTrayAvailable()) {
+        tray_ = nullptr;
+        return;
+    }
     tray_ = new QSystemTrayIcon(QIcon(":/brand/logo.png"), this);
     tray_->setToolTip(i18n::trs("MiderHive · 蜂巢运行中", "MiderHive · hive is running"));
     auto* menu = new QMenu(this);
@@ -560,6 +581,30 @@ void MainWindow::closeEvent(QCloseEvent* e) {
                                             "Minimized to tray — the service keeps running; "
                                             "right-click the tray icon to quit"));
         }
+        return;
+    }
+    if (!tray_) {
+        // 无托盘：关闭 = 退出服务。首次确认，默认 No，避免误触。
+        // 离屏自测/harness 没有托盘，也不能弹模态框（无人点击会卡死测试）。
+        const bool unattended =
+            QApplication::platformName() == QStringLiteral("offscreen") ||
+            qEnvironmentVariableIsSet("MIDERHIVE_NO_TRAY_CONFIRM");
+        if (!unattended && !noTrayQuitConfirmed_) {
+            const auto choice = QMessageBox::question(
+                this, i18n::trs("退出 MiderHive？", "Quit MiderHive?"),
+                i18n::trs("当前桌面没有系统托盘。关闭窗口会退出 MiderHive，"
+                          "HTTP 服务也会停止。确定退出吗？",
+                          "This desktop has no system tray. Closing the window quits "
+                          "MiderHive and stops the HTTP service. Quit?"),
+                QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+            if (choice != QMessageBox::Yes) {
+                e->ignore();
+                return;
+            }
+            noTrayQuitConfirmed_ = true;
+        }
+        QMainWindow::closeEvent(e);
+        QCoreApplication::quit();
         return;
     }
     QMainWindow::closeEvent(e);

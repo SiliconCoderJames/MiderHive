@@ -1,0 +1,17 @@
+# Example systemd **user** service for the headless platform daemon.
+# Install to ~/.config/systemd/user/miderhive.service, then:
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now miderhive
+# The GUI workbench does not need this; it runs its own HTTP server in-process.
+[Unit]
+Description=MiderHive platform daemon
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/platformd
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

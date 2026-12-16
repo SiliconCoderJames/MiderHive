@@ -259,6 +259,20 @@ inline QString dshPatchPath() {
 //     走项目根 .mcp.json（applyProjectConfig）或 `claude mcp add`——顶层 mcpServers
 //     写进 ~/.claude.json 不会被读取，因此未装桌面端时返回空串。
 //   * ZCode / Copilot：没有配置文件。
+// Hermes 的配置根在 Windows 是 %LOCALAPPDATA%\hermes，POSIX 按 XDG 数据目录
+// 对应 ~/.local/share/hermes；同时兼容历史/手工安装可能落在 ~/.config/hermes
+// 或 ~/.hermes。已存在者优先，避免写出一份工具永远不读的配置。
+inline QString hermesConfigPath() {
+    const QString data = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
+    const QString config = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation);
+    const QStringList candidates = {data + "/hermes/config.yaml",
+                                    config + "/hermes/config.yaml",
+                                    QDir::homePath() + "/.hermes/config.yaml"};
+    for (const QString& p : candidates)
+        if (QFileInfo::exists(p)) return p;
+    return candidates.value(0);
+}
+
 inline QString configPath(const QString& id) {
     // 测试/便携重定向：换根不换相对路径（gui_selftest 由此在临时目录里验证写入器）
     const QString overrideRoot = qEnvironmentVariable("MIDERHIVE_CONNECT_ROOT");
@@ -268,16 +282,17 @@ inline QString configPath(const QString& id) {
         return rel.empty() ? QString() : overrideRoot + "/" + QString::fromStdString(rel);
     }
     if (id == "claude-code") {
-        const QString appdata = qEnvironmentVariable("APPDATA");
-        if (QFileInfo::exists(appdata + "/Claude"))
-            return appdata + "/Claude/claude_desktop_config.json";
-        return QString();
+        // Claude Desktop 只有 Windows/macOS；Linux 上没有这个目录，返回空让
+        // 向导走项目根 .mcp.json（Claude Code 的官方项目级配置）。
+        const QString appdata =
+            QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation);
+        const QString p = appdata + "/Claude/claude_desktop_config.json";
+        return QFileInfo::exists(p) ? p : QString();
     }
     if (id == "dsh") return dshPatchPath();
     const std::string rel = ah::integrations::relativeConfigPath(ids);
     if (rel.empty()) return QString();
-    if (id == "hermes")
-        return qEnvironmentVariable("LOCALAPPDATA") + "/" + QString::fromStdString(rel);
+    if (id == "hermes") return hermesConfigPath();
     return QDir::homePath() + "/" + QString::fromStdString(rel);  // codex / droid / cursor
 }
 

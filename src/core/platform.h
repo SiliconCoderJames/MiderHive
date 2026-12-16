@@ -226,6 +226,7 @@ public:
     // 服务商那边照样计费，本地却拿不到 usage 无从记账，预算闸门对它是盲的。
     // 暂停后调度器不再触发，手动触发得到明确报错。解除：进程重启，或任何一次
     // 成功的 digestSetSchedule / llmConfigSet（配置变了，重新给一轮尝试机会）。
+    bool setDigestLanguage(const std::string& languageId, std::string& err);
     bool digestSuspended() const;
     std::string digestSuspendReason() const;  // 未暂停时为空
     // 跑一轮摘要沉淀：预算闸门（mode 口径超预算 → skip 不调 LLM）→ 取料
@@ -245,6 +246,8 @@ public:
     //   false + {"error": ...}            未生成（模型调用失败），水位未推进
     //   false + 无 stats                   预算读失败/取料失败/已暂停，水位未推进
     // statsJson 里的 activity_truncated=true 表示有较早的活动超出了单轮上限、未纳入本轮。
+// 摘要写库成功后顺带按保留期清理过时效的旧摘要（digestPruneLocked；清理失败
+//     只在本调用 err 里追加警告，不改变"摘要已保存"的结果）。
     bool digestRunOnce(const std::string& actor, std::string& statsJson, std::string& err,
                        std::function<void()>* cancelOut = nullptr);
 
@@ -309,6 +312,9 @@ private:
                                bool* created = nullptr);
     // llmConfigGet 的持锁变体（llmAsk 在已持锁路径上复用）
     bool llmConfigGetLocked(ah::llm::LlmConfig& out, bool& configured, std::string& err);
+    // 摘要执行体：digestRunOnce 公开入口统一兜住意外异常（须持无锁调用）
+    bool digestRunOnceImpl(const std::string& actor, std::string& statsJson, std::string& err,
+                           std::function<void()>* cancelOut);
     // settings 表单键 upsert（须持 mutex_）
     bool setSettingLocked(const std::string& key, const std::string& value, std::string& err);
     // 接入拒接原因（须持锁）：空 = 放行；否则为随 403 下发的人话
@@ -342,6 +348,11 @@ private:
     std::string digestSuspendReason_;
     int digestFailures_ = 0;
     void clearDigestSuspensionLocked();
+    // 摘要保留期清理（须持 mutex_）：删除超出保留窗口（天数 + 条数双闸）的
+    // digest 条目——向量与正文同事务删除，审计 digest.prune 与删除同生共死
+    // （knowledge.remove 纪律）。digestRunOnce 写库成功后与 maintenanceRun 各
+    // 触发一次；deleted 回填实际删除的条目数。
+    bool digestPruneLocked(const std::string& actor, int64_t& deleted, std::string& err);
     mutable std::recursive_mutex mutex_;
 };
 
