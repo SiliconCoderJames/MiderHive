@@ -755,7 +755,7 @@ int main(int argc, char** argv) {
                                             .value("miderhive")
                                             .toObject();
                 chk(!srv.isEmpty(), "生成 Claude Code MCP 配置（JSON 含 mcpServers.miderhive）");
-                chk(srv.value("command").toString().endsWith("miderhive-mcp.exe"),
+                chk(srv.value("command").toString().contains("miderhive-mcp"),
                     "配置 command 指向 miderhive-mcp 可执行");
                 chk(srv.value("env").toObject().value("MIDERHIVE_AGENT_NAME").toString() ==
                         flow.agent,

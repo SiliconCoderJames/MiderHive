@@ -3512,6 +3512,15 @@ static void test_digest() {
         CHECK(sawSkip);
     }
 
+    // ---- 水位推进：跨秒后再跑一轮 → 无新料 → no activity skip ----
+    // 这段必须放在后续知识库创建之前：否则 runner 稍慢时，那些审计活动会
+    // 跨进新秒，被这一轮消费，"no activity" 就变成时序敏感的假失败。
+    std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+    CHECK(p.digestRunOnce("zcode", stats, err));
+    CHECK(statsJsonOf()["skipped_reason"] == "no activity");
+    CHECK_EQ(fakeCalls, 1);  // 空跑不调 LLM
+
+
     // ---- 摘要降权：默认视图（列表/关键词/语义/图谱）不再出现 digest；
     // 显式按 tag=digest 过滤 = 明确要看摘要，放行（用量页深链依赖此行为）----
     {
@@ -3630,13 +3639,6 @@ static void test_digest() {
         }
         fs::remove_all(tmp2);
     }
-
-    // ---- 水位推进：跨秒后再跑一轮 → 无新料 → no activity skip ----
-    // （created_at/水位同为秒级 ISO 字符串；同秒内重跑会把 >= 水位的旧料再吃一遍）
-    std::this_thread::sleep_for(std::chrono::milliseconds(1100));
-    CHECK(p.digestRunOnce("zcode", stats, err));
-    CHECK(statsJsonOf()["skipped_reason"] == "no activity");
-    CHECK_EQ(fakeCalls, 1);  // 空跑不调 LLM
 
     // ---- 请求数口径：至多贴线，不会越线（未到线时本轮恰好 +1；到线即跳过）----
     // 余量闸只给 Token 口径设，这里的预算只够"再来一次"，必须照跑
