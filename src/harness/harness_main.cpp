@@ -866,7 +866,9 @@ FakeWorld makeFakeWorld(const QString& dataHome) {
     w.home = root + "/home";
     w.bin = root + "/bin";
     const QString local = root + "/local", appdata = root + "/appdata";
-    for (const QString& d : {w.home, w.home + "/.claude", w.home + "/.cursor", local, appdata,
+    // Gemini 的 Linux 候选路径读 $HOME/.gemini；Windows 仍用 APPDATA/npm。
+    for (const QString& d : {w.home, w.home + "/.claude", w.home + "/.cursor",
+                             w.home + "/.gemini", local, appdata,
                              appdata + "/npm", w.bin})
         QDir().mkpath(d);
     // 假标记。名单是固定的：claude（配置目录存在）、codex（PATH 上的可执行文件）、
