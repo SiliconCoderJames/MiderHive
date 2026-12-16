@@ -70,7 +70,8 @@ def main() -> int:
                 return 1
             try:
                 data = health(port)
-                version = str(data.get("version", ""))
+                # Health responses use the platform envelope: {code, data:{service,version}}.
+                version = str(data.get("data", {}).get("version", data.get("version", "")))
                 if version != args.version:
                     print(f"health version mismatch: expected {args.version}, got {version!r}")
                     return 1
